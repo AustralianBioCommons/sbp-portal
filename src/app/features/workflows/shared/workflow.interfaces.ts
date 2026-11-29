@@ -50,7 +50,7 @@ export interface RunInfo {
 
 export interface EntityRow {
   id: string;
-  moleculeType: string;
+  moleculeType: "protein" | "rna" | "dna" | "ligand" | "ccd";
   copyNumber: number;
   sequence: string;
 }
@@ -66,6 +66,9 @@ export interface DefaultWorkflowPayload {
 export interface InteractionScreeningPayload extends DefaultWorkflowPayload {
   queryFastaS3Uri: string;
   targetFastaS3Uri: string;
+  /** Original editable inputs. */
+  queryFasta?: string;
+  targetFasta?: string;
   /** Both FASTAs combined (query then target), read by the results report. */
   fastaContent?: string;
 }
@@ -97,6 +100,37 @@ export type SinglePredictionToolSettingsPayload = Partial<
     | "boltz_use_potentials"
   >
 >;
+
+export const DE_NOVO_LENGTH_RANGE = { min: 65, max: 150 } as const;
+
+export type ReusableJobSettings = { jobName: string } & (
+  | ({
+      workflow: "single-prediction";
+      selectedTool: "alphafold2" | "boltz" | "colabfold";
+      entities: Omit<EntityRow, "id">[];
+    } & SinglePredictionToolSettingsPayload)
+  | {
+      workflow: "bulk-prediction";
+      selectedTool: "boltz" | "colabfold";
+      fasta: string;
+    }
+  | {
+      workflow: "interaction-screening";
+      selectedTool: "boltz" | "colabfold";
+      queryFasta: string;
+      targetFasta: string;
+    }
+  | {
+      workflow: "de-novo-design";
+      selectedTool: "bindcraft" | "rfdiffusion";
+      pdbFilename: string;
+      pdbContent: string;
+      target_hotspot_residues: string;
+      min_length: number;
+      max_length: number;
+      max_trajectories: number;
+    }
+);
 
 // de novo design payload includes fields that are loaded from the schema dynamically,
 // can't be specified fully

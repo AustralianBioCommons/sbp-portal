@@ -13,11 +13,12 @@ import {
   provideRouter,
   Router,
 } from "@angular/router";
-import { of, throwError } from "rxjs";
+import { defer, of, Subject, throwError } from "rxjs";
 
 import JobDetailsComponent from "./job-details";
 import {
   ResultLogsResponse,
+  ResultSettingParamsResponse,
   ResultsService,
 } from "../services/results.service";
 import { JobListItem, JobsService } from "../services/jobs.service";
@@ -336,6 +337,138 @@ describe("JobDetailsComponent", () => {
 
   it("should create", () => {
     expect(component).toBeTruthy();
+  });
+
+  it("opens the matching workflow from the Settings tab with the original inputs", () => {
+    const navigate = spyOn(TestBed.inject(Router), "navigate").and.resolveTo(
+      true
+    );
+    const settings = {
+      workflow: "interaction-screening",
+      jobName: "my-run",
+      selectedTool: "boltz",
+      queryFasta: ">q\nACD",
+      targetFasta: ">t\nEFG",
+    } as const;
+    resultsService.getJobSettingParams.and.returnValue(
+      of({
+        runId: mockJob.id,
+        settingParams: {
+          workflow: settings.workflow,
+          runName: settings.jobName,
+          tool: settings.selectedTool,
+          queryFasta: settings.queryFasta,
+          targetFasta: settings.targetFasta,
+        },
+      })
+    );
+    render();
+    const reuseButton = () =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll("button")
+      ).find((button) => button.textContent?.trim() === "Reuse Settings");
+    expect(reuseButton()).toBeUndefined();
+    component.setActiveTab("settings");
+    fixture.detectChanges();
+    reuseButton()!.click();
+    expect(resultsService.getJobSettingParams).toHaveBeenCalledOnceWith(
+      mockJob.id
+    );
+    expect(navigate).toHaveBeenCalledOnceWith(
+      ["/structure-prediction/interaction-screening"],
+      { info: settings }
+    );
+  });
+
+  it("shows a dismissible alert and stays on Settings when the original inputs are missing", () => {
+    const navigate = spyOn(TestBed.inject(Router), "navigate");
+    resultsService.getJobSettingParams.and.returnValue(
+      of({
+        runId: mockJob.id,
+        settingParams: {
+          workflow: "interaction-screening",
+          runName: "older-job",
+          tool: "boltz",
+          fastaContent: ">q\nACD\n>t\nEFG",
+        },
+      })
+    );
+    render();
+    component.setActiveTab("settings");
+    component.reuseSettings();
+    fixture.detectChanges();
+    const alert = fixture.debugElement.query(By.css('app-alert[role="alert"]'));
+    expect(alert?.nativeElement.textContent).toContain(
+      "This job did not save all the inputs needed to reuse its settings."
+    );
+    expect(alert.componentInstance.position()).toBe("fixed");
+    expect(component.activeTab()).toBe("settings");
+    const close = alert.nativeElement.querySelector("button");
+    close.focus();
+    close.click();
+    fixture.detectChanges();
+    expect(document.activeElement?.textContent?.trim()).toBe("Reuse Settings");
+    expect(component.reuseError()).toBeNull();
+    expect(component.reusingSettings()).toBeFalse();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("shows the API error when the settings request fails", () => {
+    spyOn(console, "error");
+    const navigate = spyOn(TestBed.inject(Router), "navigate");
+    resultsService.getJobSettingParams.and.returnValue(
+      throwError(() => ({ error: { detail: "Original input unavailable." } }))
+    );
+    render();
+    component.setActiveTab("settings");
+    component.reuseSettings();
+    expect(component.reuseError()).toBe("Original input unavailable.");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("clears the settings load error when reuse retries successfully", () => {
+    spyOn(console, "error");
+    let unavailable = true;
+    resultsService.getJobSettingParams.and.returnValue(
+      defer(() =>
+        unavailable
+          ? throwError(() => new Error("Temporarily unavailable"))
+          : of({ runId: mockJob.id, settingParams: { tool: "boltz" } })
+      )
+    );
+    render();
+    component.setActiveTab("settings");
+    expect(component.settingsError()).toBeTruthy();
+    unavailable = false;
+    component.reuseSettings();
+    expect(component.settingsError()).toBeNull();
+    expect(component.settingsItems().length).toBeGreaterThan(0);
+    expect(component.reuseError()).toContain("did not save all the inputs");
+  });
+
+  it("cancels pending reuse when the user leaves the Settings tab", () => {
+    const pending = new Subject<ResultSettingParamsResponse>();
+    resultsService.getJobSettingParams.and.returnValue(pending);
+    const navigate = spyOn(TestBed.inject(Router), "navigate");
+    render();
+    component.setActiveTab("settings");
+    component.reuseSettings();
+    expect(component.reusingSettings()).toBeTrue();
+    component.setActiveTab("citations");
+    expect(component.reusingSettings()).toBeFalse();
+    pending.next({
+      runId: mockJob.id,
+      settingParams: {
+        workflow: "interaction-screening",
+        runName: "example",
+        tool: "boltz",
+        queryFasta: ">q\nACD",
+        targetFasta: ">t\nEFG",
+      },
+    });
+    pending.complete();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(component.reuseError()).toBeNull();
   });
 
   it("should fetch the job by route id when no navigation state is present", () => {

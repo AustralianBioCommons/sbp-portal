@@ -62,6 +62,7 @@ import {
 } from "../shared/fasta.utils";
 import {
   SinglePredictionPayload,
+  EntityRow as SubmittedEntity,
   SinglePredictionToolSettingsPayload,
   WorkflowTool,
 } from "../shared/workflow.interfaces";
@@ -69,7 +70,7 @@ import { parsePositiveInteger } from "../shared/number-input.utils";
 import { WorkflowPageBase } from "../shared/workflow-page-base";
 import { TooltipComponent } from "../../../components/tooltip/tooltip.component";
 
-type MoleculeType = "protein" | "rna" | "dna" | "ligand" | "ccd";
+type MoleculeType = SubmittedEntity["moleculeType"];
 type SinglePredictionTool = Extract<
   WorkflowTool,
   "colabfold" | "alphafold2" | "boltz"
@@ -246,11 +247,41 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
     return jobNameErrorMessage(this.form.controls.jobName.errors);
   }
 
-  private readonly randomSeed = Math.floor(Math.random() * 90000000) + 10000000;
+  private readonly randomSeed: number;
   alphafold2FullDbs = signal(false);
   colabfoldNumRecycles = signal(String(DEFAULT_COLABFOLD_NUM_RECYCLES));
   boltzUsePotentials = signal(false);
   colabfoldNumRecyclesTouched = signal(false);
+
+  constructor() {
+    super();
+    const settings =
+      this.reusedSettings?.workflow === this.workflowCategory
+        ? this.reusedSettings
+        : undefined;
+    this.randomSeed =
+      settings?.random_seed ?? Math.floor(Math.random() * 90000000) + 10000000;
+    if (!settings) return;
+
+    this.form.patchValue(settings);
+    this.entityRows.set(
+      settings.entities.map(({ sequence, moleculeType, copyNumber }) => {
+        const row = this.createEntityRow();
+        if (moleculeType === "ccd") this.triggerCcdLookup(row.id, sequence);
+        return {
+          ...row,
+          sequence,
+          moleculeType,
+          copyNumber: String(copyNumber),
+        };
+      })
+    );
+    this.alphafold2FullDbs.set(settings.alphafold2_full_dbs ?? false);
+    this.boltzUsePotentials.set(settings.boltz_use_potentials ?? false);
+    if (settings.colabfold_num_recycles != null) {
+      this.colabfoldNumRecycles.set(String(settings.colabfold_num_recycles));
+    }
+  }
 
   // Single-page form sections (rendered + tracked by app-workflow-form)
   readonly sections: WorkflowSection[] = [

@@ -10,6 +10,7 @@ import {
   viewChild,
 } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
+import { Router } from "@angular/router";
 import { filter, take } from "rxjs";
 import { ToolOption } from "../components/tool-selection/tool-selection.component";
 import { WorkflowFormComponent } from "../components/workflow-form/workflow-form.component";
@@ -20,7 +21,11 @@ import {
   USER_CREDITS_ENABLED,
 } from "../../../core/services/credits.service";
 import { WorkflowSubmissionService } from "../services/workflow-submission.service";
-import { WorkflowName, WorkflowTool } from "./workflow.interfaces";
+import {
+  ReusableJobSettings,
+  WorkflowName,
+  WorkflowTool,
+} from "./workflow.interfaces";
 import { WORKFLOW_INPUT_DIRS } from "./workflow-paths";
 
 /**
@@ -35,6 +40,8 @@ export abstract class WorkflowPageBase implements OnInit {
   readonly auth = inject(AuthService);
   readonly workflowSubmission = inject(WorkflowSubmissionService);
   protected readonly creditsService = inject(CreditsService);
+  protected readonly reusedSettings = inject(Router).currentNavigation()?.extras
+    .info as ReusableJobSettings | undefined;
 
   protected readonly cdr = inject(ChangeDetectorRef);
   private readonly destroyRef = inject(DestroyRef);

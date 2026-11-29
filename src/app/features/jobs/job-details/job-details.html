@@ -16,6 +16,16 @@
   role="alert"
   (dismissed)="deleteError.set(null)"
 ></app-alert>
+} @if (reuseError(); as message) {
+<app-alert
+  class="[&_div.text-red-500]:text-red-800"
+  type="error"
+  position="fixed"
+  [message]="message"
+  [dismissible]="true"
+  role="alert"
+  (dismissed)="dismissReuseError()"
+></app-alert>
 }
 
 <!-- Delete Confirmation Dialog -->
@@ -173,6 +183,15 @@
                   <ng-icon name="heroArrowDownTray" size="16"></ng-icon>
                   Download all files
                 </span>
+              </app-button>
+              } @else if (tabInfo.id === 'settings') {
+              <app-button
+                #reuseButton
+                widthClass="w-auto"
+                [disabled]="reusingSettings()"
+                (click)="reuseSettings()"
+              >
+                {{ reusingSettings() ? 'Loading settings…' : 'Reuse Settings' }}
               </app-button>
               }
             </div>

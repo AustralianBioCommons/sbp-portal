@@ -337,6 +337,8 @@ describe("BulkPredictionComponent", () => {
 
   it("should upload FASTA and dataset then submit workflow on valid submission", () => {
     fillValidForm();
+    const originalInput = VALID_FASTA + "\n";
+    component.form.controls.fasta.setValue(originalInput);
     component.submitWorkflow();
 
     expect(fastaUploadService.uploadFastaFile).toHaveBeenCalledWith(
@@ -358,6 +360,7 @@ describe("BulkPredictionComponent", () => {
       jasmine.objectContaining({
         runName: "bulk-job",
         fastaS3Uri: MOCK_FASTA_RESPONSE.s3Uri,
+        fastaContent: originalInput,
       }),
       "inputs/samplesheets/dataset-456.csv",
       jasmine.any(Function)
