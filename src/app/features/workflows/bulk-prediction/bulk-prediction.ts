@@ -119,22 +119,21 @@ export default class BulkPredictionComponent extends WorkflowPageBase {
   readonly creditCost = computed<number | null>(() => {
     const tool = this.formValue().selectedTool;
     if (!tool) return null;
-    const multiplier = this.toolMultipliers()[tool];
-    if (multiplier == null) return null;
     const fasta = this.formValue().fasta;
     const result = validateBulkFastaProtein(fasta);
     if (!result.valid || !result.sequenceCount) return null;
-    const sizeMultipliers = this.sizeMultipliers();
-    let quantity = 0;
+    const multipliers = this.toolSizeMultipliers()[tool];
+    if (!multipliers) return null;
+    let totalCost = 0;
     for (const entry of parseMultiFasta(fasta)) {
       const length = entry.sequence.replace(/:/g, "").length;
-      const band = sizeMultipliers.find(
+      const band = multipliers.find(
         (range) => range.minLength <= length && length <= range.maxLength
       );
       if (!band) return null;
-      quantity += band.multiplier;
+      totalCost += band.multiplier;
     }
-    return multiplier * quantity;
+    return totalCost
   });
 
   // Tools

@@ -66,9 +66,8 @@ export abstract class WorkflowPageBase implements OnInit {
   protected readonly toolMultipliers = signal<
     Partial<Record<WorkflowTool, number>>
   >({});
-  // Multipliers applied to the size of each entry - currently only used for bulk prediction
-  protected readonly sizeMultipliers = signal<FastaSizeRangeMultiplier[]>([]);
-  // Per-tool multipliers applied to the size of each entry
+  // Per-tool multipliers applied to the size of each entry:
+  //   used for interaction screening and bulk prediction
   protected readonly toolSizeMultipliers = signal<Partial<Record<WorkflowTool, FastaSizeRangeMultiplier[]>>>({});
   readonly creditsRemaining = signal<number | null>(null);
   readonly creditsInsufficient = computed<boolean>(() => {
@@ -139,7 +138,6 @@ export abstract class WorkflowPageBase implements OnInit {
           );
           if (!config) return;
           this.toolMultipliers.set(config.toolMultipliers);
-          this.sizeMultipliers.set(config.sizeMultipliers ?? []);
           this.toolSizeMultipliers.set(config.toolSizeMultipliers ?? {})
           for (const tool of this.tools) {
             const multiplier = config.toolMultipliers[tool.id];
