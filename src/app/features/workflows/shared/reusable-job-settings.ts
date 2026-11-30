@@ -1,137 +1,78 @@
-import {
-  DE_NOVO_LENGTH_RANGE,
-  type EntityRow,
-  type ReusableJobSettings,
-} from "./workflow.interfaces";
+import { z } from "zod";
+import { DE_NOVO_LENGTH_RANGE } from "./workflow.interfaces";
 
-function hasText(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
+const nonBlankText = z.string().regex(/\S/);
+const predictionTool = z.enum(["boltz", "colabfold"]);
 
-function isInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value);
-}
+const entity = z.object({
+  sequence: nonBlankText,
+  moleculeType: z.enum(["protein", "rna", "dna", "ligand", "ccd"]),
+  copyNumber: z.int().positive(),
+});
 
-function isEntity(value: unknown): value is Omit<EntityRow, "id"> {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "sequence" in value &&
-    hasText(value.sequence) &&
-    "copyNumber" in value &&
-    isInteger(value.copyNumber) &&
-    value.copyNumber > 0 &&
-    "moleculeType" in value &&
-    (value.moleculeType === "protein" ||
-      value.moleculeType === "rna" ||
-      value.moleculeType === "dna" ||
-      value.moleculeType === "ligand" ||
-      value.moleculeType === "ccd")
-  );
-}
+const singlePrediction = z.object({
+  workflow: z.literal("single-prediction"),
+  jobName: nonBlankText,
+  entities: z.array(entity).min(1),
+  random_seed: z.int(),
+});
 
-/** Read only editable values from the existing job Settings response. */
+const reusableJobSettings = z.discriminatedUnion("workflow", [
+  z.discriminatedUnion("selectedTool", [
+    singlePrediction.extend({
+      selectedTool: z.literal("alphafold2"),
+      alphafold2_full_dbs: z.boolean(),
+    }),
+    singlePrediction.extend({
+      selectedTool: z.literal("colabfold"),
+      colabfold_num_recycles: z.int(),
+    }),
+    singlePrediction.extend({
+      selectedTool: z.literal("boltz"),
+      boltz_use_potentials: z.boolean(),
+    }),
+  ]),
+  z.object({
+    workflow: z.literal("bulk-prediction"),
+    jobName: nonBlankText,
+    selectedTool: predictionTool,
+    fasta: nonBlankText,
+  }),
+  z.object({
+    workflow: z.literal("interaction-screening"),
+    jobName: nonBlankText,
+    selectedTool: predictionTool,
+    queryFasta: nonBlankText,
+    targetFasta: nonBlankText,
+  }),
+  z
+    .object({
+      workflow: z.literal("de-novo-design"),
+      jobName: nonBlankText,
+      selectedTool: z.enum(["bindcraft", "rfdiffusion"]),
+      pdbFilename: z.string().regex(/\.pdb$/i),
+      pdbContent: nonBlankText,
+      target_hotspot_residues: nonBlankText,
+      min_length: z.int().min(DE_NOVO_LENGTH_RANGE.min),
+      max_length: z.int().max(DE_NOVO_LENGTH_RANGE.max),
+      max_trajectories: z.int().positive(),
+    })
+    .refine(({ min_length, max_length }) => min_length < max_length),
+]);
+
+export type ReusableJobSettings = z.infer<typeof reusableJobSettings>;
+
 export function readReusableJobSettings(
   params: Record<string, unknown> | null
 ): ReusableJobSettings | null {
   if (!params) return null;
-  const { workflow, tool: selectedTool, runName: jobName } = params;
-  if (!hasText(jobName)) return null;
-
-  switch (workflow) {
-    case "single-prediction": {
-      const {
-        entities,
-        random_seed,
-        alphafold2_full_dbs,
-        colabfold_num_recycles,
-        boltz_use_potentials,
-      } = params;
-      if (
-        !Array.isArray(entities) ||
-        !entities.length ||
-        !entities.every(isEntity) ||
-        !isInteger(random_seed)
-      ) {
-        return null;
-      }
-      const common = { jobName, entities, random_seed };
-      if (
-        selectedTool === "alphafold2" &&
-        typeof alphafold2_full_dbs === "boolean"
-      ) {
-        return { workflow, selectedTool, ...common, alphafold2_full_dbs };
-      }
-      if (selectedTool === "colabfold" && isInteger(colabfold_num_recycles)) {
-        return { workflow, selectedTool, ...common, colabfold_num_recycles };
-      }
-      if (
-        selectedTool === "boltz" &&
-        typeof boltz_use_potentials === "boolean"
-      ) {
-        return { workflow, selectedTool, ...common, boltz_use_potentials };
-      }
-      return null;
-    }
-    case "bulk-prediction": {
-      const fasta = params.fastaContent;
-      if (
-        (selectedTool === "boltz" || selectedTool === "colabfold") &&
-        hasText(fasta)
-      ) {
-        return { workflow, selectedTool, jobName, fasta };
-      }
-      return null;
-    }
-    case "interaction-screening": {
-      const { queryFasta, targetFasta } = params;
-      if (
-        (selectedTool === "boltz" || selectedTool === "colabfold") &&
-        hasText(queryFasta) &&
-        hasText(targetFasta)
-      ) {
-        return { workflow, selectedTool, jobName, queryFasta, targetFasta };
-      }
-      return null;
-    }
-    case "de-novo-design": {
-      const {
-        _pdbFilename: pdbFilename,
-        _pdbContent: pdbContent,
-        target_hotspot_residues,
-        min_length,
-        max_length,
-        max_trajectories,
-      } = params;
-      if (
-        (selectedTool === "bindcraft" || selectedTool === "rfdiffusion") &&
-        hasText(pdbFilename) &&
-        pdbFilename.toLowerCase().endsWith(".pdb") &&
-        hasText(pdbContent) &&
-        hasText(target_hotspot_residues) &&
-        isInteger(min_length) &&
-        isInteger(max_length) &&
-        min_length >= DE_NOVO_LENGTH_RANGE.min &&
-        min_length < max_length &&
-        max_length <= DE_NOVO_LENGTH_RANGE.max &&
-        isInteger(max_trajectories) &&
-        max_trajectories > 0
-      ) {
-        return {
-          workflow,
-          selectedTool,
-          jobName,
-          pdbFilename,
-          pdbContent,
-          target_hotspot_residues,
-          min_length,
-          max_length,
-          max_trajectories,
-        };
-      }
-      return null;
-    }
-    default:
-      return null;
-  }
+  const result = reusableJobSettings.safeParse({
+    ...params,
+    jobName: params.runName,
+    selectedTool: params.tool,
+    fasta: params.fastaContent,
+    pdbFilename: params._pdbFilename,
+    pdbContent: params._pdbContent,
+  });
+  return result.success ? result.data : null;
 }

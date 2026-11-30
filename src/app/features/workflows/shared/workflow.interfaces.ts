@@ -103,34 +103,7 @@ export type SinglePredictionToolSettingsPayload = Partial<
 
 export const DE_NOVO_LENGTH_RANGE = { min: 65, max: 150 } as const;
 
-export type ReusableJobSettings = { jobName: string } & (
-  | ({
-      workflow: "single-prediction";
-      selectedTool: "alphafold2" | "boltz" | "colabfold";
-      entities: Omit<EntityRow, "id">[];
-    } & SinglePredictionToolSettingsPayload)
-  | {
-      workflow: "bulk-prediction";
-      selectedTool: "boltz" | "colabfold";
-      fasta: string;
-    }
-  | {
-      workflow: "interaction-screening";
-      selectedTool: "boltz" | "colabfold";
-      queryFasta: string;
-      targetFasta: string;
-    }
-  | {
-      workflow: "de-novo-design";
-      selectedTool: "bindcraft" | "rfdiffusion";
-      pdbFilename: string;
-      pdbContent: string;
-      target_hotspot_residues: string;
-      min_length: number;
-      max_length: number;
-      max_trajectories: number;
-    }
-);
+export type { ReusableJobSettings } from "./reusable-job-settings";
 
 // de novo design payload includes fields that are loaded from the schema dynamically,
 // can't be specified fully

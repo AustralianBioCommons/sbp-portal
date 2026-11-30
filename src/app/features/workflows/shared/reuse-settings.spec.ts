@@ -130,7 +130,10 @@ describe("reusing settings in a workflow form", () => {
 
   it("restores query and target inputs to their own screening fields", async () => {
     const queryFasta = ">query\nACD";
-    const targetFasta = ">target\nEFG";
+    const targetFasta = Array.from(
+      { length: 10 },
+      (_, i) => `>target${i}\nEFG`
+    ).join("\n");
     const form = {
       selectedTool: "boltz",
       jobName: "screen",
@@ -145,6 +148,9 @@ describe("reusing settings in a workflow form", () => {
       targetFasta,
     });
     expect(page.form.getRawValue()).toEqual(form);
+    expect(page.isFormValid()).toBeTrue();
+    page.form.controls.targetFasta.setValue(">target\nEFG");
+    expect(page.form.hasError("minProduct")).toBeTrue();
   });
 
   it("restores the design structure and submits edits only after confirmation", async () => {
@@ -163,6 +169,13 @@ describe("reusing settings in a workflow form", () => {
     expect(page.localPdbFile()?.name).toBe(settings._pdbFilename);
     expect(await page.localPdbFile()?.text()).toBe(settings._pdbContent);
     expect(page.programmaticViewerSelection()).toBe("A5,A9");
+    page.onStructureResiduesDetected(new Map([["A", new Set([5])]]));
+    expect(page.isFormValid()).toBeFalse();
+    expect(page.getFieldError("target_hotspot_residues")).toContain(
+      "not found"
+    );
+    page.onStructureResiduesDetected(new Map([["A", new Set([5, 9])]]));
+    expect(page.isFormValid()).toBeTrue();
     expect(page.numberOfDesigns()).toBe(3);
     expect(page.minLength()).toBe(settings.min_length);
     expect(page.maxLength()).toBe(settings.max_length);

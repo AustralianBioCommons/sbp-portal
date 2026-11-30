@@ -552,14 +552,14 @@ export default class JobDetailsComponent implements OnInit {
           if (
             response.runId !== job.id ||
             !workflow ||
-            !settings ||
-            settings.workflow !== workflow.id
+            settings?.workflow !== workflow.id
           ) {
             throw new Error(
               "This job did not save all the inputs needed to reuse its settings."
             );
           }
-          // Keep private inputs out of the URL and browser history.
+          // Pass settings in memory so entity sequences, FASTA inputs, and PDB
+          // filenames and contents stay out of the URL and browser history.
           return this.router.navigate([workflow.href], { info: settings });
         }),
         takeUntilDestroyed(this.destroyRef),

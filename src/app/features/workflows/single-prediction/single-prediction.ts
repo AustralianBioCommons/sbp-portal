@@ -255,14 +255,13 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
 
   constructor() {
     super();
-    const settings =
-      this.reusedSettings?.workflow === this.workflowCategory
-        ? this.reusedSettings
-        : undefined;
-    this.randomSeed =
-      settings?.random_seed ?? Math.floor(Math.random() * 90000000) + 10000000;
-    if (!settings) return;
+    const settings = this.reusedSettings;
+    if (settings?.workflow !== this.workflowCategory) {
+      this.randomSeed = Math.floor(Math.random() * 90000000) + 10000000;
+      return;
+    }
 
+    this.randomSeed = settings.random_seed;
     this.form.patchValue(settings);
     this.entityRows.set(
       settings.entities.map(({ sequence, moleculeType, copyNumber }) => {
@@ -276,10 +275,16 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
         };
       })
     );
-    this.alphafold2FullDbs.set(settings.alphafold2_full_dbs ?? false);
-    this.boltzUsePotentials.set(settings.boltz_use_potentials ?? false);
-    if (settings.colabfold_num_recycles != null) {
-      this.colabfoldNumRecycles.set(String(settings.colabfold_num_recycles));
+    switch (settings.selectedTool) {
+      case "alphafold2":
+        this.alphafold2FullDbs.set(settings.alphafold2_full_dbs);
+        break;
+      case "boltz":
+        this.boltzUsePotentials.set(settings.boltz_use_potentials);
+        break;
+      case "colabfold":
+        this.colabfoldNumRecycles.set(String(settings.colabfold_num_recycles));
+        break;
     }
   }
 

@@ -423,6 +423,7 @@ export default class DeNovoDesignComponent
       )
     );
     this.updateStructureValidationError();
+    if (this.targetHotspotResidues()) this.validateHotspotResiduesField();
   }
 
   /** Recomputes the shared "starting_pdb" structure-validity error from the
