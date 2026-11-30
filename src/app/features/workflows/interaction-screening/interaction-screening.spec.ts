@@ -12,6 +12,7 @@ import {
 import { DatasetUploadService } from "../services/dataset-upload.service";
 import { WorkflowSubmissionService } from "../services/workflow-submission.service";
 import { CreditsService } from "../../../core/services/credits.service";
+import { PREDICTION_TOOL_SIZE_MULTIPLIERS } from "../shared/testing/prediction-credit-rates.fixture";
 import InteractionScreeningComponent from "./interaction-screening";
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -100,8 +101,9 @@ describe("InteractionScreeningComponent", () => {
             category: "interaction-screening",
             displayName: "Interaction Screening",
             basis: "per-pair",
-            toolMultipliers: { boltz: 2 },
+            toolMultipliers: {},
             sizeMultipliers: [],
+            toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
           },
         ],
       })
@@ -667,51 +669,109 @@ describe("InteractionScreeningComponent", () => {
   // ── creditCost ─────────────────────────────────────────────────────────
 
   describe("creditCost", () => {
-    it("computes tool multiplier × (query entries × target entries)", () => {
-      component["toolMultipliers"].set({ boltz: 1, colabfold: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.queryFasta.setValue(
-        ">q1\nARNDCQEGHILKMFPSTWYV\n>q2\nVYWTSPFMKLIHGEQCDNRA"
-      );
-      component.form.controls.targetFasta.setValue(">t1\nARNDCQEGHILKMFPSTWYV");
-      fixture.detectChanges();
+    for (const [pairLength, boltzCost, colabfoldCost] of [
+      [2, 1, 3],
+      [1000, 1, 3],
+      [1001, 3, 10],
+      [2000, 3, 10],
+      [2001, 5, 20],
+      [3000, 5, 20],
+      [3001, 9, 50],
+      [4000, 9, 50],
+    ]) {
+      it(`charges the expected rates for a combined pair length of ${pairLength}`, () => {
+        const queryLength = Math.floor(pairLength / 2);
+        const targetLength = pairLength - queryLength;
+        component.form.patchValue({
+          queryFasta: `>q1\n${"A".repeat(queryLength)}`,
+          targetFasta: `>t1\n${"G".repeat(targetLength)}`,
+          selectedTool: "boltz",
+        });
+        expect(component.creditCost()).toBe(boltzCost);
 
-      // 1 (boltz) × (2 query × 1 target)
-      expect(component.creditCost()).toBe(2);
+        component.form.controls.selectedTool.setValue("colabfold");
+        expect(component.creditCost()).toBe(colabfoldCost);
+      });
+    }
+
+    it("sums the cost of every query and target combination", () => {
+      component.form.patchValue({
+        queryFasta: `>q1\n${"A".repeat(400)}\n>q2\n${"A".repeat(1400)}`,
+        targetFasta: `>t1\n${"G".repeat(600)}\n>t2\n${"G".repeat(1601)}`,
+        selectedTool: "boltz",
+      });
+
+      // The four combined lengths are 1000, 2001, 2000, and 3001.
+      expect(component.creditCost()).toBe(18);
+
+      component.form.controls.selectedTool.setValue("colabfold");
+      expect(component.creditCost()).toBe(83);
     });
 
-    it("returns null when either FASTA input is empty or invalid", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.queryFasta.setValue("");
-      component.form.controls.targetFasta.setValue("");
-      fixture.detectChanges();
+    it("charges 310 ColabFold credits for the 36-pair example", () => {
+      const targetFasta = [
+        [400, 10],
+        [1400, 5],
+        [2400, 2],
+        [2900, 1],
+      ]
+        .flatMap(([length, count]) =>
+          Array.from(
+            { length: count },
+            (_, i) => `>target-${length}-${i}\n${"G".repeat(length)}`
+          )
+        )
+        .join("\n");
+
+      component.form.patchValue({
+        queryFasta: `>q1\n${"A".repeat(100)}\n>q2\n${"A".repeat(600)}`,
+        targetFasta,
+        selectedTool: "colabfold",
+      });
+
+      // The 2 × 18 combinations give 20, 10, 5, and 1 pairs in ascending length bins.
+      expect(component.creditCost()).toBe(310);
+    });
+
+    it("returns null when a pair falls outside the configured size ranges", () => {
+      fillValidForm();
+      component.form.controls.targetFasta.setValue(`>t1\n${"G".repeat(4000)}`);
 
       expect(component.creditCost()).toBeNull();
     });
 
-    it("flags insufficient credits when the cost exceeds the balance", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.queryFasta.setValue(
-        ">q1\nARNDCQEGHILKMFPSTWYV\n>q2\nVYWTSPFMKLIHGEQCDNRA"
-      );
-      component.form.controls.targetFasta.setValue(">t1\nARNDCQEGHILKMFPSTWYV");
-      component["creditsRemaining"].set(1);
-      fixture.detectChanges();
+    it("returns null when the selected tool has no configured size ranges", () => {
+      fillValidForm();
+      component["toolSizeMultipliers"].set({});
 
+      expect(component.creditCost()).toBeNull();
+    });
+
+    it("returns null when either FASTA input is empty or invalid", () => {
+      fillValidForm();
+      component.form.controls.queryFasta.setValue("");
+      expect(component.creditCost()).toBeNull();
+
+      component.form.controls.queryFasta.setValue(VALID_QUERY);
+      component.form.controls.targetFasta.setValue(">invalid\n123");
+      expect(component.creditCost()).toBeNull();
+    });
+
+    it("flags insufficient credits when the cost exceeds the balance", () => {
+      fillValidForm();
+      component.form.controls.selectedTool.setValue("colabfold");
+      component.creditsRemaining.set(29);
+
+      expect(component.creditCost()).toBe(30);
       expect(component.creditsInsufficient()).toBe(true);
+
+      component.creditsRemaining.set(30);
+      expect(component.creditsInsufficient()).toBe(false);
     });
 
     it("does not flag insufficient when the balance is unknown", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.queryFasta.setValue(
-        ">q1\nARNDCQEGHILKMFPSTWYV\n>q2\nVYWTSPFMKLIHGEQCDNRA"
-      );
-      component.form.controls.targetFasta.setValue(">t1\nARNDCQEGHILKMFPSTWYV");
-      component["creditsRemaining"].set(null);
-      fixture.detectChanges();
+      fillValidForm();
+      component.creditsRemaining.set(null);
 
       expect(component.creditsInsufficient()).toBe(false);
     });
@@ -720,15 +780,13 @@ describe("InteractionScreeningComponent", () => {
   // ── loadToolCredits (runs on construction via isAuthenticated$) ────────────
 
   describe("loadToolCredits", () => {
-    it("applies the fetched multipliers and remaining balance", () => {
-      // getWorkflowCredits / getMyCredit resolve synchronously in beforeEach.
-      expect(component["toolMultipliers"]()["boltz"]).toBe(2);
-      // Multiplier (2) × the workflow's 10-pair minimum.
-      expect(component.tools.find((t) => t.id === "boltz")?.credits).toBe(20);
-      // colabfold has no multiplier, so its credits stay unset.
-      expect(component.tools.find((t) => t.id === "colabfold")?.credits).toBe(
-        undefined
-      );
+    it("loads size-based rates and the remaining balance when authenticated", () => {
+      fillValidForm();
+      component.form.controls.selectedTool.setValue("colabfold");
+
+      expect(creditsService.getWorkflowCredits).toHaveBeenCalled();
+      expect(creditsService.getMyCredit).toHaveBeenCalled();
+      expect(component.creditCost()).toBe(30);
       expect(component.creditsRemaining()).toBe(500);
     });
   });

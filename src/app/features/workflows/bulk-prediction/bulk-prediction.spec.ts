@@ -15,6 +15,7 @@ import {
 } from "../services/dataset-upload.service";
 import { WorkflowSubmissionService } from "../services/workflow-submission.service";
 import { CreditsService } from "../../../core/services/credits.service";
+import { PREDICTION_TOOL_SIZE_MULTIPLIERS } from "../shared/testing/prediction-credit-rates.fixture";
 import BulkPredictionComponent from "./bulk-prediction";
 
 // ── Constants ──────────────────────────────────────────────────────────────
@@ -66,10 +67,7 @@ describe("BulkPredictionComponent", () => {
     profileUrl: string;
     login: jasmine.Spy;
   };
-  let creditsService: {
-    getWorkflowCredits: jasmine.Spy;
-    getMyCredit: jasmine.Spy;
-  };
+  let creditsService: jasmine.SpyObj<CreditsService>;
 
   beforeEach(async () => {
     fastaUploadService = jasmine.createSpyObj<FastaUploadService>(
@@ -105,31 +103,27 @@ describe("BulkPredictionComponent", () => {
       login: jasmine.createSpy("login"),
     };
 
-    creditsService = {
-      getWorkflowCredits: jasmine
-        .createSpy("getWorkflowCredits")
-        .and.returnValue(
-          of({
-            workflows: [
-              {
-                category: "bulk-prediction",
-                displayName: "Bulk Prediction",
-                basis: "fasta_size_per_entry",
-                toolMultipliers: { boltz: 2, colabfold: 3 },
-                sizeMultipliers: [
-                  { minLength: 1, maxLength: 1000, multiplier: 1 },
-                  { minLength: 1001, maxLength: 1999, multiplier: 4 },
-                  { minLength: 2000, maxLength: 2999, multiplier: 10 },
-                  { minLength: 3000, maxLength: 4000, multiplier: 16 },
-                ],
-              },
-            ],
-          })
-        ),
-      getMyCredit: jasmine
-        .createSpy("getMyCredit")
-        .and.returnValue(of({ userId: "u1", credit: 100 })),
-    };
+    creditsService = jasmine.createSpyObj<CreditsService>("CreditsService", [
+      "getWorkflowCredits",
+      "getMyCredit",
+    ]);
+    creditsService.getWorkflowCredits.and.returnValue(
+      of({
+        workflows: [
+          {
+            category: "bulk-prediction",
+            displayName: "Bulk Prediction",
+            basis: "fasta_size_per_entry",
+            toolMultipliers: {},
+            sizeMultipliers: [],
+            toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
+          },
+        ],
+      })
+    );
+    creditsService.getMyCredit.and.returnValue(
+      of({ userId: "u1", credit: 100 })
+    );
 
     await TestBed.configureTestingModule({
       imports: [BulkPredictionComponent],
@@ -526,98 +520,96 @@ describe("BulkPredictionComponent", () => {
   // ── 25. creditCost ───────────────────────────────────────────────────
 
   describe("creditCost", () => {
-    it("computes the cost for short FASTA entries", () => {
-      component["toolMultipliers"].set({ boltz: 1, colabfold: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.fasta.setValue(VALID_FASTA);
-      fixture.detectChanges();
-
-      expect(component.creditCost()).toBe(10);
-    });
-
-    it("sums size multipliers per entry at inclusive range boundaries for each tool", () => {
-      const lengths = [1, 1000, 1001, 1999, 2000, 2999, 3000, 4000, 20, 20];
+    function setFastaLengths(lengths: number[]): void {
       component.form.controls.fasta.setValue(
         lengths.map((length, i) => `>seq${i}\n${"A".repeat(length)}`).join("\n")
       );
-      component["toolMultipliers"].set({ boltz: 1, colabfold: 3 });
+    }
+
+    for (const [length, boltzCost, colabfoldCost] of [
+      [1, 1, 3],
+      [1000, 1, 3],
+      [1001, 3, 10],
+      [2000, 3, 10],
+      [2001, 5, 20],
+      [3000, 5, 20],
+      [3001, 9, 50],
+      [4000, 9, 50],
+    ]) {
+      it(`charges the expected rates for FASTA entries of length ${length}`, () => {
+        setFastaLengths(Array<number>(10).fill(length));
+        component.form.controls.selectedTool.setValue("boltz");
+        expect(component.creditCost()).toBe(10 * boltzCost);
+
+        component.form.controls.selectedTool.setValue("colabfold");
+        expect(component.creditCost()).toBe(10 * colabfoldCost);
+      });
+    }
+
+    it("sums the per-entry costs across a mixed-length FASTA batch", () => {
+      setFastaLengths([
+        ...Array<number>(20).fill(1000),
+        ...Array<number>(10).fill(2000),
+        ...Array<number>(5).fill(3000),
+        4000,
+      ]);
       component.form.controls.selectedTool.setValue("boltz");
-      expect(component.creditCost()).toBe(64);
+      expect(component.creditCost()).toBe(84);
 
       component.form.controls.selectedTool.setValue("colabfold");
-      expect(component.creditCost()).toBe(192);
-
-      component.form.controls.fasta.setValue(VALID_FASTA);
-      expect(component.creditCost()).toBe(30);
+      expect(component.creditCost()).toBe(310);
     });
 
     it("combines multimer chains and excludes separators and line breaks from length", () => {
       component.form.controls.selectedTool.setValue("boltz");
-      component["toolMultipliers"].set({ boltz: 1 });
       component.form.controls.fasta.setValue(
         VALID_FASTA +
           `\n>multimer\n${"A".repeat(500)}:\n${"G".repeat(500)}\n` +
           `>longmultimer\n${"A".repeat(1000)}:${"G".repeat(1000)}`
       );
-      expect(component.creditCost()).toBe(21);
-    });
-
-    it("uses updated size ranges and multipliers from the config", () => {
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.fasta.setValue(VALID_FASTA);
-      component["sizeMultipliers"].set([
-        { minLength: 1, maxLength: 19, multiplier: 2 },
-        { minLength: 20, maxLength: 4000, multiplier: 7 },
-      ]);
-      expect(component.creditCost()).toBe(140);
+      expect(component.creditCost()).toBe(14);
     });
 
     it("returns null when size ranges are unavailable or an entry is outside them", () => {
       component.form.controls.selectedTool.setValue("boltz");
       component.form.controls.fasta.setValue(VALID_FASTA);
-      component["sizeMultipliers"].set([]);
+      component["toolSizeMultipliers"].set({});
       expect(component.creditCost()).toBeNull();
 
-      component["sizeMultipliers"].set([
-        { minLength: 1, maxLength: 19, multiplier: 1 },
-      ]);
+      component["toolSizeMultipliers"].set({
+        boltz: [{ minLength: 1001, maxLength: 2000, multiplier: 3 }],
+      });
       expect(component.creditCost()).toBeNull();
     });
 
-    it("returns null when no tool or tool multiplier is available", () => {
+    it("returns null when no tool is selected", () => {
       component.form.controls.fasta.setValue(VALID_FASTA);
-      expect(component.creditCost()).toBeNull();
-
-      component.form.controls.selectedTool.setValue("boltz");
-      component["toolMultipliers"].set({});
       expect(component.creditCost()).toBeNull();
     });
 
     it("returns null when the FASTA input is empty or invalid", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
       component.form.controls.selectedTool.setValue("boltz");
       component.form.controls.fasta.setValue("");
-      fixture.detectChanges();
+      expect(component.creditCost()).toBeNull();
 
+      component.form.controls.fasta.setValue(VALID_FASTA + "\n>invalid\n123");
       expect(component.creditCost()).toBeNull();
     });
 
     it("flags insufficient credits when the cost exceeds the balance", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.fasta.setValue(VALID_FASTA);
-      component["creditsRemaining"].set(1);
-      fixture.detectChanges();
+      fillValidForm();
+      component.creditsRemaining.set(9);
 
+      expect(component.creditCost()).toBe(10);
       expect(component.creditsInsufficient()).toBe(true);
+
+      component.creditsRemaining.set(10);
+      expect(component.creditsInsufficient()).toBe(false);
     });
 
     it("does not flag insufficient when the balance is unknown", () => {
-      component["toolMultipliers"].set({ boltz: 1 });
-      component.form.controls.selectedTool.setValue("boltz");
-      component.form.controls.fasta.setValue(VALID_FASTA);
-      component["creditsRemaining"].set(null);
-      fixture.detectChanges();
+      fillValidForm();
+      component.creditsRemaining.set(null);
 
       expect(component.creditsInsufficient()).toBe(false);
     });
@@ -626,20 +618,12 @@ describe("BulkPredictionComponent", () => {
   // ── 26. loadToolCredits ────────────────────────────────────────────────
 
   describe("loadToolCredits", () => {
-    it("applies tool multipliers and the remaining balance when authenticated", () => {
+    it("loads size-based rates and the remaining balance when authenticated", () => {
+      fillValidForm();
+
       expect(creditsService.getWorkflowCredits).toHaveBeenCalled();
       expect(creditsService.getMyCredit).toHaveBeenCalled();
-      // Multiplier (2) × the workflow's 10-entry minimum.
-      expect(component.tools.find((t) => t.id === "boltz")?.credits).toBe(20);
-      const toolLabels = (
-        fixture.nativeElement as HTMLElement
-      ).querySelectorAll("app-tool-selection label");
-      expect(toolLabels[0].textContent).toContain(
-        "2 credits per prediction · 10 Minimum"
-      );
-      expect(toolLabels[1].textContent).toContain(
-        "3 credits per prediction · 10 Minimum"
-      );
+      expect(component.creditCost()).toBe(10);
       expect(component.creditsRemaining()).toBe(100);
     });
 
@@ -647,14 +631,12 @@ describe("BulkPredictionComponent", () => {
       creditsService.getWorkflowCredits.and.returnValue(of({ workflows: [] }));
       const fresh = TestBed.createComponent(BulkPredictionComponent);
       fresh.detectChanges();
-      expect(
-        fresh.componentInstance.tools.find((t) => t.id === "boltz")?.credits
-      ).toBeUndefined();
-      expect(
-        (fresh.nativeElement as HTMLElement).querySelector(
-          "app-tool-selection .text-xs"
-        )
-      ).toBeNull();
+      fresh.componentInstance.form.setValue({
+        jobName: "bulk-job",
+        fasta: VALID_FASTA,
+        selectedTool: "boltz",
+      });
+      expect(fresh.componentInstance.creditCost()).toBeNull();
     });
 
     it("warns and continues when the credit requests fail", () => {
