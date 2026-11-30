@@ -213,20 +213,27 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
   );
 
   /**
-   * Credit cost of the run: tool multiplier × (query entries × target entries).
+   * Credit cost of the run: sum of costs for each combination of query:target.
    */
   readonly creditCost = computed<number | null>(() => {
     const tool = this.formValue().selectedTool;
     if (!tool) return null;
-    const multiplier = this.toolMultipliers()[tool];
-    if (multiplier == null) return null;
+    const multipliers = this.toolSizeMultipliers()[tool];
+    if (!multipliers) return null;
     const val = this.formValue();
     const query = validateMultiFastaProtein(val?.queryFasta ?? "");
     const target = validateMultiFastaProtein(val?.targetFasta ?? "");
     if (!query.valid || !target.valid) return null;
-    const product = query.sequenceCount * target.sequenceCount;
-    if (!product) return null;
-    return multiplier * product;
+    let totalCost = 0;
+    for (const queryLength of query.sequenceLengths) {
+      for (const targetLength of target.sequenceLengths) {
+        const combined = queryLength + targetLength;
+        const cost = multipliers.find((band) => band.minLength <= combined && combined <= band.maxLength)?.multiplier;
+        if (cost === undefined) return null;
+        totalCost += cost;
+      }
+    }
+    return totalCost;
   });
 
   readonly tools: ToolChip[] = [
