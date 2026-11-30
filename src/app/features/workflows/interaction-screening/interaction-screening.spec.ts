@@ -236,6 +236,8 @@ describe("InteractionScreeningComponent", () => {
       jasmine.objectContaining({
         queryFastaS3Uri: queryUri,
         targetFastaS3Uri: targetUri,
+        queryFasta: VALID_QUERY,
+        targetFasta: VALID_TARGET,
         fastaContent: `${VALID_QUERY}\n${VALID_TARGET}`,
       })
     );

@@ -396,6 +396,13 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
     this.form.markAllAsTouched();
   }
 
+  constructor() {
+    super();
+    if (this.reusedSettings?.workflow === this.workflowCategory) {
+      this.form.patchValue(this.reusedSettings);
+    }
+  }
+
   // ─── Submission ───────────────────────────────────────────────────────────
 
   private buildFastaText(fasta: string): string {
@@ -465,6 +472,8 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
             queryFastaS3Uri,
             targetFastaS3Uri,
             fastaContent: combinedFasta,
+            queryFasta: raw.queryFasta,
+            targetFasta: raw.targetFasta,
           };
           this.workflowSubmission.submitWorkflowWithDataset(
             payload,

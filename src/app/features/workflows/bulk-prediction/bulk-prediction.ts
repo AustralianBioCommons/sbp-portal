@@ -230,24 +230,24 @@ export default class BulkPredictionComponent extends WorkflowPageBase {
   }
 
   // Submission
-  private buildBulkPayload(): { id: string; sequence: string }[] {
-    const entries = parseMultiFasta(this.form.getRawValue().fasta);
-    return entries.map((e) => ({ id: e.id, sequence: e.sequence }));
-  }
-
   protected validateAll(): void {
     this.form.markAllAsTouched();
   }
 
+  constructor() {
+    super();
+    if (this.reusedSettings?.workflow === this.workflowCategory) {
+      this.form.patchValue(this.reusedSettings);
+    }
+  }
+
   protected performSubmit(): void {
-    const jobName = this.form.getRawValue().jobName;
-    const tool = this.form.getRawValue().selectedTool;
+    const { jobName, selectedTool: tool, fasta } = this.form.getRawValue();
     if (!tool) return;
-    const sequences = this.buildBulkPayload();
 
     this.workflowSubmission.isSubmitting.set(true);
 
-    const combinedFasta = sequences
+    const combinedFasta = parseMultiFasta(fasta)
       .map((seq) => `>${seq.id}\n${seq.sequence}`)
       .join("\n");
     const blob = new Blob([combinedFasta], { type: "text/plain" });
@@ -286,7 +286,7 @@ export default class BulkPredictionComponent extends WorkflowPageBase {
             runName: jobName,
             sample_id: jobName,
             fastaS3Uri,
-            fastaContent: combinedFasta,
+            fastaContent: fasta,
           };
           this.workflowSubmission.submitWorkflowWithDataset(
             formData,

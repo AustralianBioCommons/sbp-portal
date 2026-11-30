@@ -54,7 +54,6 @@ export class WorkflowSubmissionService {
     };
 
     console.log("Submitting workflow with launch config:", launch);
-    console.log("Form data:", formData);
     if (s3InputKey) {
       console.log("With S3 input key:", s3InputKey);
     }

@@ -116,26 +116,31 @@ describe("JobsService", () => {
     req.flush({ jobs: [], total: 0, limit: 50, offset: 0 });
   });
 
-  it("should resolve a job by run id from the listing and normalize it", () => {
+  it("resolves and normalizes a job beyond the first 200 results", () => {
     let result: JobListItem | null | undefined;
     service.getJob("run-2").subscribe((r) => (result = r));
 
     const req = httpMock.expectOne(
       (request) => request.url === `${environment.apiBaseUrl}/api/jobs`
     );
-    expect(req.request.params.get("limit")).toBe("1000");
+    expect(req.request.params.get("limit")).toBe("200");
     expect(req.request.params.get("offset")).toBe("0");
     req.flush({
+      jobs: Array.from({ length: 200 }, (_, i) => ({
+        id: `other-${i}`,
+        status: "Completed",
+      })),
+      total: 201,
+      limit: 200,
+      offset: 0,
+    });
+    const next = httpMock.expectOne(
+      (request) => request.url === `${environment.apiBaseUrl}/api/jobs`
+    );
+    expect(next.request.params.get("limit")).toBe("200");
+    expect(next.request.params.get("offset")).toBe("200");
+    next.flush({
       jobs: [
-        {
-          id: "run-1",
-          jobName: "A",
-          workflow: "wf-a",
-          tool: "t",
-          status: "Completed",
-          submittedAt: "2026-01-01",
-          score: 1,
-        },
         {
           id: "run-2",
           jobName: "B",
@@ -147,9 +152,9 @@ describe("JobsService", () => {
           final_design_count: 5,
         },
       ],
-      total: 2,
-      limit: 1000,
-      offset: 0,
+      total: 201,
+      limit: 200,
+      offset: 200,
     });
 
     expect(result).toEqual(
@@ -168,7 +173,7 @@ describe("JobsService", () => {
     const req = httpMock.expectOne(
       (request) => request.url === `${environment.apiBaseUrl}/api/jobs`
     );
-    req.flush({ jobs: [], total: 0, limit: 1000, offset: 0 });
+    req.flush({ jobs: [], total: 0, limit: 200, offset: 0 });
 
     expect(result).toBeNull();
   });

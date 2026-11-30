@@ -50,7 +50,7 @@ export interface RunInfo {
 
 export interface EntityRow {
   id: string;
-  moleculeType: string;
+  moleculeType: "protein" | "rna" | "dna" | "ligand" | "ccd";
   copyNumber: number;
   sequence: string;
 }
@@ -66,6 +66,9 @@ export interface DefaultWorkflowPayload {
 export interface InteractionScreeningPayload extends DefaultWorkflowPayload {
   queryFastaS3Uri: string;
   targetFastaS3Uri: string;
+  /** Original editable inputs. */
+  queryFasta?: string;
+  targetFasta?: string;
   /** Both FASTAs combined (query then target), read by the results report. */
   fastaContent?: string;
 }
@@ -97,6 +100,10 @@ export type SinglePredictionToolSettingsPayload = Partial<
     | "boltz_use_potentials"
   >
 >;
+
+export const DE_NOVO_LENGTH_RANGE = { min: 65, max: 150 } as const;
+
+export type { ReusableJobSettings } from "./reusable-job-settings";
 
 // de novo design payload includes fields that are loaded from the schema dynamically,
 // can't be specified fully
