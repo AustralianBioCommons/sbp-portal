@@ -228,7 +228,9 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
     for (const queryLength of query.sequenceLengths) {
       for (const targetLength of target.sequenceLengths) {
         const combined = queryLength + targetLength;
-        const cost = multipliers.find((band) => band.minLength <= combined && combined <= band.maxLength)?.multiplier;
+        const cost = multipliers.find(
+          (band) => band.minLength <= combined && combined <= band.maxLength
+        )?.multiplier;
         if (cost === undefined) return null;
         totalCost += cost;
       }
