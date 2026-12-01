@@ -140,7 +140,7 @@ export abstract class WorkflowPageBase implements OnInit {
           );
           if (!config) return;
           this.toolMultipliers.set(config.toolMultipliers);
-          this.toolSizeMultipliers.set(config.toolSizeMultipliers ?? {});
+          this.toolSizeMultipliers.set(config.toolSizeMultipliers);
           for (const tool of this.tools) {
             const multiplier = config.toolMultipliers[tool.id];
             if (multiplier != null) {
