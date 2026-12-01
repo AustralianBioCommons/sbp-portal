@@ -42,10 +42,10 @@ export interface WorkflowCreditConfig {
   basis: string;
   /** Per-tool credit multiplier, keyed by tool id. */
   toolMultipliers: Partial<Record<WorkflowTool, number>>;
-  /** Ranges used for bulk prediction */
-  sizeMultipliers: FastaSizeRangeMultiplier[];
-  /** Per-tool ranges used for interaction screening */
-  toolSizeMultipliers: Partial<Record<WorkflowTool, FastaSizeRangeMultiplier[]>>;
+  /** Per-tool credit rates by length for bulk prediction and interaction screening. */
+  toolSizeMultipliers: Partial<
+    Record<WorkflowTool, FastaSizeRangeMultiplier[]>
+  >;
 }
 
 /** Response shape of GET /api/workflows/credits. */

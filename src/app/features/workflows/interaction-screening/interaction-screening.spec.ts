@@ -100,9 +100,8 @@ describe("InteractionScreeningComponent", () => {
           {
             category: "interaction-screening",
             displayName: "Interaction Screening",
-            basis: "per-pair",
+            basis: "fasta_size_per_pair",
             toolMultipliers: {},
-            sizeMultipliers: [],
             toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
           },
         ],
