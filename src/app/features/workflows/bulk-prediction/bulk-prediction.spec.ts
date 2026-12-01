@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { provideHttpClient, withXhr } from "@angular/common/http";
 import { provideRouter } from "@angular/router";
 import { provideHttpClientTesting } from "@angular/common/http/testing";
-import { Observable, of, throwError } from "rxjs";
+import { Observable, of, Subject, throwError } from "rxjs";
 import { AuthService } from "../../../core/services/auth.service";
 import {
   FastaUploadResponse,
@@ -14,7 +14,10 @@ import {
   DatasetUploadService,
 } from "../services/dataset-upload.service";
 import { WorkflowSubmissionService } from "../services/workflow-submission.service";
-import { CreditsService } from "../../../core/services/credits.service";
+import {
+  CreditsService,
+  WorkflowCreditsResponse,
+} from "../../../core/services/credits.service";
 import { PREDICTION_TOOL_SIZE_MULTIPLIERS } from "../shared/testing/prediction-credit-rates.fixture";
 import BulkPredictionComponent from "./bulk-prediction";
 
@@ -29,6 +32,18 @@ const VALID_MULTIMER_FASTA =
   Array.from({ length: 9 }, (_, i) => `>seq${i}\nARNDCQEGHILKMFPSTWYV`).join(
     "\n"
   ) + "\n>multimer1\nARNDCQ:EGHILK";
+
+const BULK_CREDIT_RESPONSE: WorkflowCreditsResponse = {
+  workflows: [
+    {
+      category: "bulk-prediction",
+      displayName: "Bulk Prediction",
+      basis: "fasta_size_per_entry",
+      toolMultipliers: {},
+      toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
+    },
+  ],
+};
 
 const MOCK_FASTA_RESPONSE: FastaUploadResponse = {
   success: true,
@@ -107,20 +122,7 @@ describe("BulkPredictionComponent", () => {
       "getWorkflowCredits",
       "getMyCredit",
     ]);
-    creditsService.getWorkflowCredits.and.returnValue(
-      of({
-        workflows: [
-          {
-            category: "bulk-prediction",
-            displayName: "Bulk Prediction",
-            basis: "fasta_size_per_entry",
-            toolMultipliers: {},
-            sizeMultipliers: [],
-            toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
-          },
-        ],
-      })
-    );
+    creditsService.getWorkflowCredits.and.returnValue(of(BULK_CREDIT_RESPONSE));
     creditsService.getMyCredit.and.returnValue(
       of({ userId: "u1", credit: 100 })
     );
@@ -618,6 +620,39 @@ describe("BulkPredictionComponent", () => {
   // ── 26. loadToolCredits ────────────────────────────────────────────────
 
   describe("loadToolCredits", () => {
+    it("shows starting prices and updates the total using per-tool size rates", () => {
+      const rates = new Subject<WorkflowCreditsResponse>();
+      creditsService.getWorkflowCredits.and.returnValue(rates);
+      const fresh = TestBed.createComponent(BulkPredictionComponent);
+      fresh.detectChanges();
+
+      const form = fresh.nativeElement as HTMLElement;
+      const tools = form.querySelector("app-tool-selection")!;
+      const fasta = form.querySelector<HTMLTextAreaElement>("#bulk-fasta")!;
+      const summary = form.querySelector("app-credit-summary")!;
+      form.querySelector<HTMLInputElement>('input[value="boltz"]')!.click();
+      fasta.value = VALID_FASTA;
+      fasta.dispatchEvent(new Event("input"));
+      fresh.detectChanges();
+      expect(summary.textContent).toContain("Total: — Credits");
+
+      rates.next(BULK_CREDIT_RESPONSE);
+      rates.complete();
+      fresh.detectChanges();
+      expect(tools.textContent).toContain("from 10 credits");
+      expect(tools.textContent).toContain("from 30 credits");
+      expect(summary.textContent).toContain("Total: 10 Credits");
+
+      fasta.value += `\n>longer\n${"A".repeat(1001)}`;
+      fasta.dispatchEvent(new Event("input"));
+      fresh.detectChanges();
+      expect(summary.textContent).toContain("Total: 13 Credits");
+
+      form.querySelector<HTMLInputElement>('input[value="colabfold"]')!.click();
+      fresh.detectChanges();
+      expect(summary.textContent).toContain("Total: 40 Credits");
+    });
+
     it("loads size-based rates and the remaining balance when authenticated", () => {
       fillValidForm();
 
