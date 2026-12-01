@@ -242,6 +242,15 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
     { id: "boltz", label: "Boltz" },
     { id: "colabfold", label: "ColabFold" },
   ];
+  readonly toolOptions = computed(() => {
+    const toolRates = this.toolSizeMultipliers();
+    return this.tools.map((tool) => {
+      const bands = toolRates[tool.id];
+      if (!bands?.length) return tool;
+      const startingRate = Math.min(...bands.map((band) => band.multiplier));
+      return { ...tool, credits: startingRate * this.minimumQuantity };
+    });
+  });
   selectedToolLabel: Signal<string> = computed(() =>
     getToolLabel(this.tools, this.formValue().selectedTool)
   );
