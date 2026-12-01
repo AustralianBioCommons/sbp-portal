@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { provideHttpClient, withXhr } from "@angular/common/http";
 import { provideRouter } from "@angular/router";
 import { provideHttpClientTesting } from "@angular/common/http/testing";
-import { Observable, of, throwError } from "rxjs";
+import { Observable, of, Subject, throwError } from "rxjs";
 import { AuthService } from "../../../core/services/auth.service";
 import {
   FastaUploadResponse,
@@ -11,7 +11,10 @@ import {
 } from "../services/fasta-upload.service";
 import { DatasetUploadService } from "../services/dataset-upload.service";
 import { WorkflowSubmissionService } from "../services/workflow-submission.service";
-import { CreditsService } from "../../../core/services/credits.service";
+import {
+  CreditsService,
+  WorkflowCreditsResponse,
+} from "../../../core/services/credits.service";
 import { PREDICTION_TOOL_SIZE_MULTIPLIERS } from "../shared/testing/prediction-credit-rates.fixture";
 import InteractionScreeningComponent from "./interaction-screening";
 
@@ -24,6 +27,18 @@ const VALID_QUERY = Array.from(
   (_, i) => `>querySeq${i}\nARNDCQEGHILKMFPSTWYV`
 ).join("\n");
 const VALID_TARGET = ">targetSeq1\nARNDCQEGHILKMFPSTWYV";
+
+const SCREENING_CREDIT_RESPONSE: WorkflowCreditsResponse = {
+  workflows: [
+    {
+      category: "interaction-screening",
+      displayName: "Interaction Screening",
+      basis: "fasta_size_per_pair",
+      toolMultipliers: {},
+      toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
+    },
+  ],
+};
 
 const MOCK_FASTA_RESPONSE: FastaUploadResponse = {
   success: true,
@@ -95,17 +110,7 @@ describe("InteractionScreeningComponent", () => {
     ]);
 
     creditsService.getWorkflowCredits.and.returnValue(
-      of({
-        workflows: [
-          {
-            category: "interaction-screening",
-            displayName: "Interaction Screening",
-            basis: "fasta_size_per_pair",
-            toolMultipliers: {},
-            toolSizeMultipliers: PREDICTION_TOOL_SIZE_MULTIPLIERS,
-          },
-        ],
-      })
+      of(SCREENING_CREDIT_RESPONSE)
     );
     creditsService.getMyCredit.and.returnValue(
       of({ userId: "u", credit: 500 })
@@ -781,6 +786,29 @@ describe("InteractionScreeningComponent", () => {
   // ── loadToolCredits (runs on construction via isAuthenticated$) ────────────
 
   describe("loadToolCredits", () => {
+    it("shows starting prices when per-tool size rates arrive", () => {
+      const rates = new Subject<WorkflowCreditsResponse>();
+      creditsService.getWorkflowCredits.and.returnValue(rates);
+      const fresh = TestBed.createComponent(InteractionScreeningComponent);
+      fresh.detectChanges();
+
+      const form = fresh.nativeElement as HTMLElement;
+      const toolLabels = () =>
+        Array.from(form.querySelectorAll("app-tool-selection label"), (label) =>
+          label.textContent.replace(/\s+/g, " ").trim()
+        );
+      expect(toolLabels()).toEqual(["Boltz", "ColabFold"]);
+
+      rates.next(SCREENING_CREDIT_RESPONSE);
+      rates.complete();
+      fresh.detectChanges();
+
+      expect(toolLabels()).toEqual([
+        "Boltz from 10 credits",
+        "ColabFold from 30 credits",
+      ]);
+    });
+
     it("loads size-based rates and the remaining balance when authenticated", () => {
       fillValidForm();
       component.form.controls.selectedTool.setValue("colabfold");
