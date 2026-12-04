@@ -21,19 +21,22 @@ describe("InteractionScreeningAboutComponent", () => {
 
   it("renders the updated pipeline, credits, and input configuration content", () => {
     const element: HTMLElement = fixture.nativeElement;
-    const text = element.textContent ?? "";
+    const text = (element.textContent ?? "").replace(/\s+/g, " ");
 
     expect(text).toContain("many candidate interactions");
     expect(text).toContain("Multiple Sequence Alignment (MSA) generation");
     expect(text).toContain("MMSeqs2-based colabfold_search process");
+    expect(text).toContain("Number of combinations with length 3001-4000:");
     expect(text).toContain(
-      "Tool multiplier x (Query sequences x Target sequences)"
+      "(20 x 1) + (10 x 3) + (5 x 5) + (1 x 9) = 84 credits"
     );
-    expect(text).toContain("150 credits");
+    expect(text).toContain(
+      "(20 x 3) + (10 x 10) + (5 x 20) + (1 x 50) = 310 credits"
+    );
     expect(text).toContain("Query Sequences");
     expect(text).toContain("Target Sequences");
     expect(text).toContain("Minimum: 10 query–target pairs");
-    expect(element.querySelectorAll("app-citation-link").length).toBe(4);
+    expect(element.querySelectorAll("app-citation-link").length).toBe(5);
 
     const singlePredictionLinks = Array.from(element.querySelectorAll("a"))
       .map((link) => link.getAttribute("href") ?? "")
