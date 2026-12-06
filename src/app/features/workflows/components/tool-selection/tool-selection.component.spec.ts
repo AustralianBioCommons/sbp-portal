@@ -48,6 +48,33 @@ describe("ToolSelectionComponent", () => {
     expect(compiled.textContent).toContain("Tool 2");
   });
 
+  it("should show descriptions below tool names and add padding only to described tools", () => {
+    fixture.componentRef.setInput("tools", [
+      {
+        id: "tool1",
+        label: "Tool 1",
+        description: "1 credit per prediction · 10 Minimum",
+      },
+      { id: "tool2", label: "Tool 2" },
+    ]);
+    fixture.detectChanges();
+    const compiled = fixture.nativeElement as HTMLElement;
+    const labels = compiled.querySelectorAll("label");
+    const description = labels[0].querySelector(".text-xs");
+
+    expect(description?.textContent?.trim()).toBe(
+      "1 credit per prediction · 10 Minimum"
+    );
+    expect(description?.classList.contains("block")).toBe(true);
+    expect(labels[0].classList.contains("pl-4")).toBe(true);
+    expect(labels[0].classList.contains("pr-4")).toBe(true);
+    expect(labels[0].classList.contains("pr-3")).toBe(false);
+    expect(labels[1].querySelector(".text-xs")).toBeNull();
+    expect(labels[1].classList.contains("pl-4")).toBe(false);
+    expect(labels[1].classList.contains("pr-4")).toBe(false);
+    expect(labels[1].classList.contains("pr-3")).toBe(true);
+  });
+
   it("should notify the registered form change callback when tool is selected", () => {
     const onChange = jasmine.createSpy("onChange");
     component.registerOnChange(onChange);
@@ -65,6 +92,33 @@ describe("ToolSelectionComponent", () => {
       (radio) => radio.checked
     );
     expect(selectedRadio?.value).toBe("tool1");
+  });
+
+  it("shows focus on the visible chip without changing selection or layout", () => {
+    fixture.detectChanges();
+    const element: HTMLElement = fixture.nativeElement;
+    const radio = element.querySelector<HTMLInputElement>(
+      'input[value="tool2"]'
+    )!;
+    const label = radio.closest("label")!;
+    label.style.transition = "none";
+    const before = label.getBoundingClientRect();
+
+    radio.focus({ preventScroll: true });
+
+    expect(document.activeElement).toBe(radio);
+    expect(radio.matches(":focus-visible")).toBeTrue();
+    const style = getComputedStyle(label);
+    expect(style.outlineStyle).toBe("solid");
+    expect(style.outlineWidth).toBe("2px");
+    expect(style.outlineOffset).toBe("2px");
+    expect(label.getBoundingClientRect().toJSON()).toEqual(before.toJSON());
+    expect(component.selectedToolId()).toBe("tool1");
+    expect(radio.checked).toBeFalse();
+
+    radio.blur();
+
+    expect(getComputedStyle(label).outlineStyle).toBe("none");
   });
 
   it("should handle empty tools array", () => {

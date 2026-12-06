@@ -62,17 +62,15 @@ import {
 } from "../shared/fasta.utils";
 import {
   SinglePredictionPayload,
+  EntityRow as SubmittedEntity,
   SinglePredictionToolSettingsPayload,
   WorkflowTool,
 } from "../shared/workflow.interfaces";
-import {
-  parsePositiveInteger,
-  parseWholeNumber,
-} from "../shared/number-input.utils";
+import { parsePositiveInteger } from "../shared/number-input.utils";
 import { WorkflowPageBase } from "../shared/workflow-page-base";
 import { TooltipComponent } from "../../../components/tooltip/tooltip.component";
 
-type MoleculeType = "protein" | "rna" | "dna" | "ligand" | "ccd";
+type MoleculeType = SubmittedEntity["moleculeType"];
 type SinglePredictionTool = Extract<
   WorkflowTool,
   "colabfold" | "alphafold2" | "boltz"
@@ -101,7 +99,6 @@ interface EntityRowErrors {
 }
 
 interface ToolSettingErrors {
-  randomSeed?: string;
   colabfoldNumRecycles?: string;
 }
 
@@ -124,17 +121,10 @@ const PREDICTION_SIZE_LIMIT_DEFAULT = 4000;
 const PREDICTION_SIZE_LIMIT_ALPHAFOLD2 = 1000;
 const PREDICTION_SIZE_LIMIT_BOLTZ_POTENTIALS = 2000;
 
-/** Exclusive upper bound for the random seed (enforces a maximum of 8 digits). */
-const MAX_RANDOM_SEED = 99999999;
 const MAX_COLABFOLD_NUM_RECYCLES = 10;
 
 /** ColabFold recycle count used until the user changes it. */
 const DEFAULT_COLABFOLD_NUM_RECYCLES = 3;
-
-/** Generates a random 8-digit integer to pre-fill the Random Seed field. */
-function generateRandomSeed(): string {
-  return String(Math.floor(Math.random() * 90000000) + 10000000);
-}
 
 @Component({
   selector: "app-single-prediction",
@@ -257,12 +247,46 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
     return jobNameErrorMessage(this.form.controls.jobName.errors);
   }
 
-  randomSeed = signal(generateRandomSeed());
+  private readonly randomSeed: number;
   alphafold2FullDbs = signal(false);
   colabfoldNumRecycles = signal(String(DEFAULT_COLABFOLD_NUM_RECYCLES));
   boltzUsePotentials = signal(false);
-  randomSeedTouched = signal(false);
   colabfoldNumRecyclesTouched = signal(false);
+
+  constructor() {
+    super();
+    const settings = this.reusedSettings;
+    if (settings?.workflow !== this.workflowCategory) {
+      this.randomSeed = Math.floor(Math.random() * 90000000) + 10000000;
+      return;
+    }
+
+    this.randomSeed = settings.random_seed;
+    this.form.patchValue(settings);
+    this.entityRows.set(
+      settings.entities.map(({ sequence, moleculeType, copyNumber }) => {
+        const row = this.createEntityRow();
+        if (moleculeType === "ccd") this.triggerCcdLookup(row.id, sequence);
+        return {
+          ...row,
+          sequence,
+          moleculeType,
+          copyNumber: String(copyNumber),
+        };
+      })
+    );
+    switch (settings.selectedTool) {
+      case "alphafold2":
+        this.alphafold2FullDbs.set(settings.alphafold2_full_dbs);
+        break;
+      case "boltz":
+        this.boltzUsePotentials.set(settings.boltz_use_potentials);
+        break;
+      case "colabfold":
+        this.colabfoldNumRecycles.set(String(settings.colabfold_num_recycles));
+        break;
+    }
+  }
 
   // Single-page form sections (rendered + tracked by app-workflow-form)
   readonly sections: WorkflowSection[] = [
@@ -536,16 +560,9 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
     value: string;
     fieldName: string;
   }[] {
-    const randomSeedItem = {
-      label: "random_seed",
-      value: this.randomSeed(),
-      fieldName: "random_seed",
-    };
-
     switch (this.formValue().selectedTool) {
       case "alphafold2":
         return [
-          randomSeedItem,
           {
             label: "alphafold2_full_dbs",
             value: this.alphafold2FullDbs() ? "true" : "false",
@@ -554,7 +571,6 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
         ];
       case "colabfold":
         return [
-          randomSeedItem,
           {
             label: "colabfold_num_recycles",
             value: this.colabfoldNumRecycles(),
@@ -563,7 +579,6 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
         ];
       case "boltz":
         return [
-          randomSeedItem,
           {
             label: "boltz_use_potentials",
             value: this.boltzUsePotentials() ? "true" : "false",
@@ -597,16 +612,8 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
     };
   }
 
-  updateRandomSeed(value: string): void {
-    this.randomSeed.set(value);
-  }
-
   updateColabfoldNumRecycles(value: string): void {
     this.colabfoldNumRecycles.set(value);
-  }
-
-  setRandomSeedTouched(): void {
-    this.randomSeedTouched.set(true);
   }
 
   setColabfoldNumRecyclesTouched(): void {
@@ -730,7 +737,6 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
 
   private touchToolSettings(): void {
     this.stepTwoTouched.set(true);
-    this.randomSeedTouched.set(true);
     this.colabfoldNumRecyclesTouched.set(true);
   }
 
@@ -776,12 +782,6 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
   private validateToolSettings(): ToolSettingErrors {
     const errors: ToolSettingErrors = {};
 
-    const seed = parseWholeNumber(this.randomSeed());
-    if (seed === null || seed > MAX_RANDOM_SEED) {
-      errors.randomSeed =
-        "Random Seed must be a whole number with at most 8 digits";
-    }
-
     const recycles = parsePositiveInteger(this.colabfoldNumRecycles());
     if (
       this.formValue().selectedTool === "colabfold" &&
@@ -796,7 +796,7 @@ export default class SinglePredictionComponent extends WorkflowPageBase {
   private buildToolSettingsPayload(
     tool: SinglePredictionTool
   ): SinglePredictionToolSettingsPayload {
-    const random_seed = parseWholeNumber(this.randomSeed()) ?? 0;
+    const random_seed = this.randomSeed;
 
     switch (tool) {
       case "alphafold2":

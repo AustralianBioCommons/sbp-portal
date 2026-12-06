@@ -1,6 +1,6 @@
 import { HttpClient, HttpParams } from "@angular/common/http";
 import { inject, Injectable } from "@angular/core";
-import { map, Observable } from "rxjs";
+import { map, Observable, of, switchMap } from "rxjs";
 import { environment } from "../../../../environments/environment";
 
 /**
@@ -128,19 +128,24 @@ export class JobsService {
   /**
    * Fetch a single job by its run id.
    *
-   * There is no dedicated single-job endpoint, so this resolves the job from
-   * the job listing. Used when the job detail page is reached directly via URL
-   * (e.g. on refresh) and no job was passed through router navigation state.
+   * Use the listing so queued jobs without a Seqera run ID can also be
+   * opened from a direct link.
    * @param runId The job run id
    * @returns Observable of the matching JobListItem, or null if not found
    */
   getJob(runId: string): Observable<JobListItem | null> {
-    return this.listJobs({ limit: 1000, offset: 0 }).pipe(
-      map((response) => {
-        const job = response.jobs.find((item) => item.id === runId);
-        return job ? this.normalizeJob(job) : null;
-      })
-    );
+    const findPage = (offset: number): Observable<JobListItem | null> =>
+      this.listJobs({ limit: 200, offset }).pipe(
+        switchMap(({ jobs, total }) => {
+          const job = jobs.find((item) => item.id === runId);
+          if (job) return of(this.normalizeJob(job));
+          const nextOffset = offset + jobs.length;
+          return jobs.length && nextOffset < total
+            ? findPage(nextOffset)
+            : of(null);
+        })
+      );
+    return findPage(0);
   }
 
   /**

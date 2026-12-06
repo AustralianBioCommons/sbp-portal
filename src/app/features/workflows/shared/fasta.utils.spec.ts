@@ -249,6 +249,7 @@ describe("fasta.utils", () => {
         valid: false,
         errorMessage: "At least one FASTA sequence is required",
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -257,6 +258,7 @@ describe("fasta.utils", () => {
         valid: false,
         errorMessage: "At least one FASTA sequence is required",
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -266,6 +268,7 @@ describe("fasta.utils", () => {
         errorMessage:
           'Input must be in FASTA format: each entry needs a header line starting with ">".',
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -275,6 +278,7 @@ describe("fasta.utils", () => {
         errorMessage:
           'FASTA header cannot be empty (the ">" line must contain text after it).',
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -283,6 +287,7 @@ describe("fasta.utils", () => {
         valid: false,
         errorMessage: 'No sequence found for header "seq1"',
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -305,19 +310,21 @@ describe("fasta.utils", () => {
       expect(validateMultiFastaProtein(">seq1\nMKTAYIAK")).toEqual({
         valid: true,
         sequenceCount: 1,
+        sequenceLengths: [8],
       });
     });
 
-    it("accepts multiple valid entries and counts them correctly", () => {
+    it("returns the count and lengths of multiple valid entries in input order", () => {
       expect(
         validateMultiFastaProtein(">seq1\nMKTAYIAK\n>seq2\nACDEFGHIK")
-      ).toEqual({ valid: true, sequenceCount: 2 });
+      ).toEqual({ valid: true, sequenceCount: 2, sequenceLengths: [8, 9] });
     });
 
     it("accepts multiline sequences by joining continuation lines", () => {
       expect(validateMultiFastaProtein(">seq1\nMKTAY\nIAK")).toEqual({
         valid: true,
         sequenceCount: 1,
+        sequenceLengths: [8],
       });
     });
 
@@ -325,6 +332,7 @@ describe("fasta.utils", () => {
       expect(validateMultiFastaProtein(">seq1\nmktayiak")).toEqual({
         valid: true,
         sequenceCount: 1,
+        sequenceLengths: [8],
       });
     });
 
@@ -333,6 +341,7 @@ describe("fasta.utils", () => {
         valid: false,
         errorMessage: 'Sequence for "seq1" must not contain spaces',
         sequenceCount: 0,
+        sequenceLengths: [],
       });
     });
 
@@ -340,6 +349,7 @@ describe("fasta.utils", () => {
       expect(validateMultiFastaProtein("    >seq1\n    ACDEFGHIKLMN")).toEqual({
         valid: true,
         sequenceCount: 1,
+        sequenceLengths: [12],
       });
     });
 
@@ -347,6 +357,7 @@ describe("fasta.utils", () => {
       expect(validateMultiFastaProtein("  \n>seq1\nMKTAYIAK\n  ")).toEqual({
         valid: true,
         sequenceCount: 1,
+        sequenceLengths: [8],
       });
     });
   });
@@ -413,6 +424,12 @@ describe("fasta.utils", () => {
       const result = validateBulkFastaProtein(">seq1\n:MKTAYIAK");
       expect(result.valid).toBe(false);
       expect(result.errorMessage).toContain('invalid ":" placement');
+    });
+
+    it("rejects entries with more than 26 chains", () => {
+      const result = validateBulkFastaProtein(">seq1\nACD" + ":ACD".repeat(26));
+      expect(result.valid).toBe(false);
+      expect(result.errorMessage).toContain("has too many chains");
     });
 
     it("accepts 4000 amino acids per entry, excluding chain delimiters", () => {

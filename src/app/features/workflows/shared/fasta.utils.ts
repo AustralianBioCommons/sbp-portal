@@ -9,6 +9,7 @@ export interface MultiFastaValidationResult {
   valid: boolean;
   errorMessage?: string;
   sequenceCount: number;
+  sequenceLengths: number[];
 }
 
 /**
@@ -155,6 +156,7 @@ export function validateMultiFastaProtein(
       valid: false,
       errorMessage: "At least one FASTA sequence is required",
       sequenceCount: 0,
+      sequenceLengths: [],
     };
   }
 
@@ -164,11 +166,13 @@ export function validateMultiFastaProtein(
       errorMessage:
         'Input must be in FASTA format: each entry needs a header line starting with ">".',
       sequenceCount: 0,
+      sequenceLengths: [],
     };
   }
 
   const blocks = trimmed.split(/\n(?=>)/);
   const headers = new Set<string>();
+  const sequenceLengths: number[] = [];
 
   for (const block of blocks) {
     const lines = block.split("\n");
@@ -179,6 +183,7 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: 'Each FASTA entry must begin with a ">" header line.',
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -190,6 +195,7 @@ export function validateMultiFastaProtein(
         errorMessage:
           'FASTA header cannot be empty (the ">" line must contain text after it).',
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -200,6 +206,7 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: `FASTA header "${header}" must start with an ID containing letters or numbers`,
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -208,6 +215,7 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: `Duplicate sequence ID "${id}" (from header "${header}"). The first word of each header must be unique`,
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -224,6 +232,7 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: `No sequence found for header "${header}"`,
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -232,6 +241,7 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: `Sequence for "${header}" must not contain spaces`,
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
 
@@ -240,11 +250,14 @@ export function validateMultiFastaProtein(
         valid: false,
         errorMessage: `Sequence for "${header}" contains invalid characters. Only canonical amino acids (ARNDCQEGHILKMFPSTWYV) are allowed`,
         sequenceCount: 0,
+        sequenceLengths: [],
       };
     }
+
+    sequenceLengths.push(sequence.length);
   }
 
-  return { valid: true, sequenceCount: headers.size };
+  return { valid: true, sequenceCount: headers.size, sequenceLengths };
 }
 
 /**
@@ -335,6 +348,7 @@ export interface BulkFastaValidationResult {
 const BULK_FASTA_REGEX = /^[ARNDCQEGHILKMFPSTWYV:]+$/;
 export const MIN_BULK_ENTRIES = 10;
 const MAX_BULK_ENTRIES = 1000;
+const MAX_BULK_CHAINS = 26;
 const MAX_AA_LENGTH = 4000;
 
 const BULK_MIN_ENTRIES_MESSAGE = `Minimum ${MIN_BULK_ENTRIES} predictions at once. Please use the Single Prediction workflow for individual predictions.`;
@@ -345,6 +359,7 @@ const BULK_MIN_ENTRIES_MESSAGE = `Minimum ${MIN_BULK_ENTRIES} predictions at onc
  * - Sequences may contain the 20 canonical amino acids and ":" as a multimer chain delimiter.
  * - At least 10 and at most 1000 FASTA entries are allowed.
  * - Each entry must not exceed 4000 amino-acid characters (colons excluded from the count).
+ * - Maximum of 26 chains (separated by :) per entry
  */
 export function validateBulkFastaProtein(
   input: string
@@ -457,6 +472,15 @@ export function validateBulkFastaProtein(
       return {
         valid: false,
         errorMessage: `Sequence for "${header}" has invalid ":" placement. The colon must separate chains and cannot appear at the start, end, or consecutively (e.g. SEQUENCE1:SEQUENCE2)`,
+        sequenceCount: 0,
+      };
+    }
+
+    const nChains = rawSequence.split(":").filter((l) => l.length > 0).length;
+    if (nChains > MAX_BULK_CHAINS) {
+      return {
+        valid: false,
+        errorMessage: `Sequence for ${header} has too many chains. The maximum allowed is ${MAX_BULK_CHAINS}`,
         sequenceCount: 0,
       };
     }

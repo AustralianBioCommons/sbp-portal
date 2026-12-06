@@ -97,8 +97,8 @@
     </p>
     <ul class="list-disc space-y-2 pl-5">
       <li>
-        <span class="font-medium text-gray-900">ColabFold:</span> uses the
-        AlphaFold2 (<app-citation-link
+        <span class="font-medium text-gray-900">ColabFold (v1.5.5):</span> uses
+        the AlphaFold2 v2.3.2 (<app-citation-link
           citationKey="alphafold2"
         ></app-citation-link
         >) neural network architecture to convert evolutionary information from
@@ -108,7 +108,7 @@
         structure is retained.
       </li>
       <li>
-        <span class="font-medium text-gray-900">Boltz:</span> uses the
+        <span class="font-medium text-gray-900">Boltz (v2.2.1):</span> uses the
         open-source Boltz-2 (<app-citation-link
           citationKey="boltz2"
         ></app-citation-link
@@ -118,17 +118,95 @@
       </li>
     </ul>
   </div>
+  <div
+    class="rounded-lg border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900"
+  >
+    <p>
+      In the SBP deployment, the Boltz-2 model (v2.2.1) is used within the
+      LMI4Boltz (v1.1.0) framework (<app-citation-link
+        citationKey="lmi4boltz"
+      ></app-citation-link
+      >) to increase the maximum prediction size compared with the original
+      implementation.
+    </p>
+  </div>
 </section>
 
 <section class="space-y-4">
   <h3 class="text-lg font-semibold text-gray-900">Credits Calculation</h3>
   <div class="space-y-2 text-sm text-gray-500">
     <p>
-      For the bulk prediction workflow, the SBP credit cost depends on the
-      selected <code>Tool</code> and the number of FASTA entries in the input
-      <code>Protein Sequences</code>. Required credits are displayed during the
-      input configuration and review stage. Below is the formula for calculating
-      total credits for a workflow run.
+      SBP credits are charged based on the estimated computational cost of
+      executing the workflow. For bulk prediction, the cost is impacted by the
+      choice of <span class="text-sm font-medium text-gray-900">Tool</span> and
+      the total sequence length of each FASTA entry in the input
+      <span class="text-sm font-medium text-gray-900">Protein Sequences</span>.
+      Longer sequences require more SBP credits. The cost of a prediction based
+      on sequence length is described in the table below.
+    </p>
+    <!-- Focusable so keyboard users can scroll it on narrow screens. -->
+    <div
+      class="overflow-x-auto rounded-lg border focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500"
+      role="region"
+      aria-labelledby="bulk-credit-cost-table-caption"
+      tabindex="0"
+    >
+      <table class="w-full min-w-2xl text-left text-sm">
+        <caption id="bulk-credit-cost-table-caption" class="sr-only">
+          Bulk prediction credit costs by tool and sequence length
+        </caption>
+        <colgroup span="1"></colgroup>
+        <colgroup span="4"></colgroup>
+        <thead class="bg-sky-900 text-white">
+          <tr>
+            <td rowspan="2"></td>
+            <th
+              scope="colgroup"
+              colspan="4"
+              class="px-4 py-2 text-center font-medium"
+            >
+              Length
+            </th>
+          </tr>
+          <tr>
+            <th scope="col" class="px-4 py-2 font-medium">&lt;=1000</th>
+            <th scope="col" class="px-4 py-2 font-medium">1001-2000</th>
+            <th scope="col" class="px-4 py-2 font-medium">2001-3000</th>
+            <th scope="col" class="px-4 py-2 font-medium">3001-4000</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-gray-200 bg-white text-gray-500">
+          <tr class="align-top">
+            <th
+              scope="row"
+              class="p-4 font-medium whitespace-nowrap text-gray-900"
+            >
+              Boltz
+            </th>
+            <td class="p-4">1</td>
+            <td class="p-4">3</td>
+            <td class="p-4">5</td>
+            <td class="p-4">9</td>
+          </tr>
+          <tr class="align-top">
+            <th
+              scope="row"
+              class="p-4 font-medium whitespace-nowrap text-gray-900"
+            >
+              ColabFold
+            </th>
+            <td class="p-4">3</td>
+            <td class="p-4">10</td>
+            <td class="p-4">20</td>
+            <td class="p-4">50</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Required credits are displayed during the input configuration and review
+      stage. Below is the formula for calculating total credits for a workflow
+      run.
     </p>
   </div>
 
@@ -138,16 +216,31 @@
       <div class="space-y-1">
         <p>
           <span class="font-medium text-gray-900"
-            >Number of entries/sequences:</span
+            >Number of entries with length &lt;=1000:</span
           >
-          15
+          20
         </p>
-        <p><span class="font-medium text-gray-900">Tool multiplier:</span> 1</p>
         <p>
           <span class="font-medium text-gray-900"
-            >Total credits needed/utilised:</span
+            >Number of entries with length 1001-2000:</span
           >
-          15 x 1 = 15 credits
+          10
+        </p>
+        <p>
+          <span class="font-medium text-gray-900"
+            >Number of entries with length 2001-3000:</span
+          >
+          5
+        </p>
+        <p>
+          <span class="font-medium text-gray-900"
+            >Number of entries with length 3001-4000:</span
+          >
+          1
+        </p>
+        <p class="font-medium text-gray-900">Total credits:</p>
+        <p class="font-bold text-gray-900">
+          (20 x 1) + (10 x 3) + (5 x 5) + (1 x 9) = 84 credits
         </p>
       </div>
     </div>
@@ -157,31 +250,46 @@
       <div class="space-y-1">
         <p>
           <span class="font-medium text-gray-900"
-            >Number of entries/sequences:</span
+            >Number of entries with length &lt;=1000:</span
           >
-          15
+          20
         </p>
-        <p><span class="font-medium text-gray-900">Tool multiplier:</span> 3</p>
         <p>
           <span class="font-medium text-gray-900"
-            >Total credits needed/utilised:</span
+            >Number of entries with length 1001-2000:</span
           >
-          15 x 3 = 45 credits
+          10
+        </p>
+        <p>
+          <span class="font-medium text-gray-900"
+            >Number of entries with length 2001-3000:</span
+          >
+          5
+        </p>
+        <p>
+          <span class="font-medium text-gray-900"
+            >Number of entries with length 3001-4000:</span
+          >
+          1
+        </p>
+        <p class="font-medium text-gray-900">Total credits:</p>
+        <p class="font-bold text-gray-900">
+          (20 x 3) + (10 x 10) + (5 x 20) + (1 x 50) = 310 credits
         </p>
       </div>
     </div>
   </div>
 
   <p class="text-sm text-gray-500">
-    Since bulk prediction requires at least 10 sequences/entries, at least 10
+    Since bulk prediction requires a minimum of 10 predictions, at least 10
     credits are required to run a workflow employing Boltz, and 30 credits are
-    required and used to run a workflow employing ColabFold.
+    required to run a workflow employing ColabFold.
     <a
       routerLink="/structure-prediction/single-prediction"
       class="text-sky-700 underline hover:text-sky-800"
       >Single Structure Prediction workflow</a
     >
-    is recommended for predictions of fewer than 10 FASTA entries
+    is recommended for predictions of fewer than 10 FASTA entries.
   </p>
 </section>
 

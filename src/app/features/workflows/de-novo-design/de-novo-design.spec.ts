@@ -242,6 +242,23 @@ describe("DeNovoDesignComponent", () => {
   });
 
   describe("PDB file handling", () => {
+    it("opens the hidden file input through the visible upload button", () => {
+      fixture.detectChanges();
+      const element: HTMLElement = fixture.nativeElement;
+      const input = element.querySelector<HTMLInputElement>(
+        'input[aria-label="Upload a target PDB structure"]'
+      )!;
+      const openPicker = spyOn(input, "click");
+      const button = Array.from(element.querySelectorAll("button")).find(
+        (button) => button.textContent?.includes("Upload a PDB file")
+      )!;
+
+      expect(getComputedStyle(input).display).toBe("none");
+      button.click();
+
+      expect(openPicker).toHaveBeenCalledTimes(1);
+    });
+
     it("rejects an invalid PDB file", () => {
       pdbUpload.validatePdbFile.and.returnValue({
         valid: false,
@@ -534,13 +551,21 @@ describe("DeNovoDesignComponent", () => {
   });
 
   describe("submission", () => {
+    const submitAndWaitForLaunch = () =>
+      new Promise<void>((resolve) => {
+        workflowSubmission.submitWorkflowWithDataset.and.callFake(() =>
+          resolve()
+        );
+        component["performSubmit"]();
+      });
+
     beforeEach(() => {
       component.form.controls.jobName.setValue("job-1");
       component.form.controls.selectedTool.setValue("bindcraft");
       component.targetHotspotResidues.set("A12,A13");
     });
 
-    it("uploads the PDB then the dataset then launches the workflow", () => {
+    it("saves the uploaded PDB with the job and keeps it out of the dataset", async () => {
       component.localPdbFile.set(new File(["data"], "target.pdb"));
       pdbUpload.uploadPdbFile.and.returnValue(
         of({ message: "", success: true, s3Uri: "s3://bucket/target.pdb" })
@@ -549,11 +574,20 @@ describe("DeNovoDesignComponent", () => {
         of({ message: "", success: true, s3Key: "key-123" })
       );
 
-      component["performSubmit"]();
+      await submitAndWaitForLaunch();
 
       expect(pdbUpload.uploadPdbFile).toHaveBeenCalled();
-      expect(datasetUpload.uploadDataset).toHaveBeenCalled();
-      expect(workflowSubmission.submitWorkflowWithDataset).toHaveBeenCalled();
+      const dataset = datasetUpload.uploadDataset.calls.mostRecent().args[0];
+      expect("_pdbContent" in dataset.formData).toBeFalse();
+      expect(
+        workflowSubmission.submitWorkflowWithDataset.calls.mostRecent().args[0]
+      ).toEqual(
+        jasmine.objectContaining({
+          starting_pdb: "s3://bucket/target.pdb",
+          _pdbFilename: "target.pdb",
+          _pdbContent: "data",
+        })
+      );
     });
 
     it("derives deduplicated chains from hotspot residues for bindcraft", () => {
@@ -602,7 +636,7 @@ describe("DeNovoDesignComponent", () => {
       expect(workflowSubmission.isSubmitting()).toBe(false);
     });
 
-    it("falls back to the file name when the upload returns no URI", () => {
+    it("falls back to the file name when the upload returns no URI", async () => {
       component.localPdbFile.set(new File(["data"], "target.pdb"));
       pdbUpload.uploadPdbFile.and.returnValue(
         of({ message: "", success: true })
@@ -611,9 +645,10 @@ describe("DeNovoDesignComponent", () => {
         of({ message: "", success: true, s3Key: "key-123" })
       );
 
-      component["performSubmit"]();
+      await submitAndWaitForLaunch();
 
-      expect(datasetUpload.uploadDataset).toHaveBeenCalled();
+      const dataset = datasetUpload.uploadDataset.calls.mostRecent().args[0];
+      expect(dataset.formData["starting_pdb"]).toBe("target.pdb");
     });
 
     it("surfaces a workflow launch failure after dataset upload", () => {

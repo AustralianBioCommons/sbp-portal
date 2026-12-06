@@ -33,7 +33,7 @@ import { TooltipComponent } from "../../../components/tooltip/tooltip.component"
 import { MolstarViewerComponent } from "../components/molstar-viewer/molstar-viewer.component";
 import { LengthRangeSliderComponent } from "../components/length-range-slider/length-range-slider.component";
 
-import { map, startWith, Subscription } from "rxjs";
+import { forkJoin, map, startWith, Subscription } from "rxjs";
 import { FormFieldComponent } from "../components/form-field/form-field.component";
 import { StepContentComponent } from "../components/step-content/step-content.component";
 import { WorkflowLayoutComponent } from "../layout/workflow-layout/workflow-layout.component";
@@ -53,6 +53,7 @@ import { PdbUploadService } from "../services/pdb-upload.service";
 import { InputSchemaField } from "../services/input-schema.service";
 import { getErrorMessage } from "../../../core/utils/error.utils";
 import {
+  DE_NOVO_LENGTH_RANGE,
   DeNovoDesignPayload,
   WorkflowTool,
 } from "../shared/workflow.interfaces";
@@ -67,14 +68,6 @@ interface ToolChip extends ToolOption {
 
 /** Both bindcraft and rfdiffusion only support up to this many hotspot residues. */
 const MAX_HOTSPOT_RESIDUES = 8;
-
-/** Overall bounds offered by the length-range slider. */
-const PDB_SEQUENCE_MIN = 65;
-const PDB_SEQUENCE_MAX = 150;
-
-/** Default binder length range, mirroring the bindflow pipeline's own defaults. */
-const DEFAULT_MIN_LENGTH = 65;
-const DEFAULT_MAX_LENGTH = 150;
 
 @Component({
   selector: "app-de-novo-design",
@@ -244,9 +237,8 @@ export default class DeNovoDesignComponent
    *  asynchronously after the user picks a file; null until then. */
   pdbResidueMap = signal<Map<string, Set<number>> | null>(null);
 
-  /** Reference to the File object that was last successfully uploaded.
-   *  Used to skip re-upload when the user navigates Back then Next again. */
-  private uploadedPdbFile = signal<File | null>(null);
+  /** Keep the uploaded file for retries and its text for the saved settings. */
+  private uploadedPdb = signal<{ file: File; content: string } | null>(null);
 
   /** Value submitted as `starting_pdb` — the local filename until upload,
    *  then the S3 URI returned by the upload. */
@@ -259,16 +251,31 @@ export default class DeNovoDesignComponent
   targetHotspotResidues = signal<string>("");
 
   /** Binder length range (residues). */
-  minLength = signal<number>(DEFAULT_MIN_LENGTH);
-  maxLength = signal<number>(DEFAULT_MAX_LENGTH);
+  minLength = signal<number>(DE_NOVO_LENGTH_RANGE.min);
+  maxLength = signal<number>(DE_NOVO_LENGTH_RANGE.max);
 
   /** Overall bounds offered by the length-range slider. */
-  readonly pdbSequenceMin = PDB_SEQUENCE_MIN;
-  readonly pdbSequenceLength = PDB_SEQUENCE_MAX;
+  readonly pdbSequenceMin = DE_NOVO_LENGTH_RANGE.min;
+  readonly pdbSequenceLength = DE_NOVO_LENGTH_RANGE.max;
 
   /** Number of designs — mirrored into both max_trajectories and
    *  number_of_final_designs (see onNumberOfDesignsChange). */
   numberOfDesigns = signal<number>(1);
+
+  constructor() {
+    super();
+    const settings = this.reusedSettings;
+    if (settings?.workflow !== this.workflowCategory) return;
+
+    this.form.patchValue(settings);
+    this.onPdbFilePicked(new File([settings.pdbContent], settings.pdbFilename));
+    this.onHotspotResiduesManualChange(settings.target_hotspot_residues);
+    this.onLengthRangeChange({
+      min: settings.min_length,
+      max: settings.max_length,
+    });
+    this.onNumberOfDesignsChange(settings.max_trajectories);
+  }
 
   /** Static field descriptor for the hotspot residues input, rendered via app-form-field. */
   readonly hotspotResiduesField: InputSchemaField = {
@@ -376,7 +383,7 @@ export default class DeNovoDesignComponent
     }
     this.localPdbFile.set(file);
     // New file picked — reset upload tracking so Next will upload this file.
-    this.uploadedPdbFile.set(null);
+    this.uploadedPdb.set(null);
     // Use filename as placeholder value so required validation passes.
     this.startingPdb.set(file.name);
     this.validateStartingPdbField();
@@ -384,7 +391,7 @@ export default class DeNovoDesignComponent
 
   clearLocalPdb(): void {
     this.localPdbFile.set(null);
-    this.uploadedPdbFile.set(null);
+    this.uploadedPdb.set(null);
     this.pdbResidueMap.set(null);
     this.pdbHasNegativeResidues.set(false);
     this.lastSequenceLength.set(null);
@@ -416,6 +423,7 @@ export default class DeNovoDesignComponent
       )
     );
     this.updateStructureValidationError();
+    if (this.targetHotspotResidues()) this.validateHotspotResiduesField();
   }
 
   /** Recomputes the shared "starting_pdb" structure-validity error from the
@@ -428,13 +436,11 @@ export default class DeNovoDesignComponent
       errors["starting_pdb"] =
         "Structures with negative residue indices are not currently supported. Please re-number the structure or trim residues with negative residues to submit this workflow.";
     } else if (count !== null && count < 50) {
-      errors[
-        "starting_pdb"
-      ] = `The target structure must be between 50 and 300 amino acids. This structure has ${count} amino acids. Please upload a larger structure.`;
+      errors["starting_pdb"] =
+        `The target structure must be between 50 and 300 amino acids. This structure has ${count} amino acids. Please upload a larger structure.`;
     } else if (count !== null && count > 300) {
-      errors[
-        "starting_pdb"
-      ] = `The target structure must be between 50 and 300 amino acids. This structure has ${count} amino acids. Please upload a smaller structure. Structures can be trimmed using PyMOL or ChimeraX to satisfy the size limit.`;
+      errors["starting_pdb"] =
+        `The target structure must be between 50 and 300 amino acids. This structure has ${count} amino acids. Please upload a smaller structure. Structures can be trimmed using PyMOL or ChimeraX to satisfy the size limit.`;
     } else {
       delete errors["starting_pdb"];
     }
@@ -603,9 +609,8 @@ export default class DeNovoDesignComponent
     const value = this.numberOfDesigns();
     const errors = { ...this.formErrors() };
     if (!Number.isInteger(value) || value < 1) {
-      errors[
-        "max_trajectories"
-      ] = `${this.numberOfDesignsField.label} must be a whole number of at least 1`;
+      errors["max_trajectories"] =
+        `${this.numberOfDesignsField.label} must be a whole number of at least 1`;
     } else {
       delete errors["max_trajectories"];
     }
@@ -618,41 +623,42 @@ export default class DeNovoDesignComponent
 
     const file = this.localPdbFile();
 
-    if (file && file !== this.uploadedPdbFile()) {
+    if (file && file !== this.uploadedPdb()?.file) {
       this.isPdbUploading.set(true);
       this.workflowSubmission.isSubmitting.set(true);
       this.subscription.add(
-        this.pdbUploadService
-          .uploadPdbFile({
+        forkJoin({
+          content: file.text(),
+          response: this.pdbUploadService.uploadPdbFile({
             file,
             folder: this.workflowInputDir,
             metadata: {
               fieldName: "starting_pdb",
               uploadedAt: new Date().toISOString(),
             },
-          })
-          .subscribe({
-            next: (response) => {
-              const s3Uri =
-                response.s3Uri ??
-                response.fileUrl ??
-                response.fileId ??
-                response.fileName ??
-                file.name;
-              this.startingPdb.set(s3Uri);
-              this.uploadedPdbFile.set(file);
-              this.isPdbUploading.set(false);
-              this.doSubmitWorkflow(tool);
-            },
-            error: (error) => {
-              this.isPdbUploading.set(false);
-              this.workflowSubmission.isSubmitting.set(false);
-              const msg = getErrorMessage(error);
-              this.showError(
-                `Failed to upload PDB file: ${msg}. Please try again.`
-              );
-            },
-          })
+          }),
+        }).subscribe({
+          next: ({ response, content }) => {
+            const s3Uri =
+              response.s3Uri ??
+              response.fileUrl ??
+              response.fileId ??
+              response.fileName ??
+              file.name;
+            this.startingPdb.set(s3Uri);
+            this.uploadedPdb.set({ file, content });
+            this.isPdbUploading.set(false);
+            this.doSubmitWorkflow(tool);
+          },
+          error: (error) => {
+            this.isPdbUploading.set(false);
+            this.workflowSubmission.isSubmitting.set(false);
+            const msg = getErrorMessage(error);
+            this.showError(
+              `Failed to upload PDB file: ${msg}. Please try again.`
+            );
+          },
+        })
       );
       return;
     }
@@ -679,7 +685,7 @@ export default class DeNovoDesignComponent
   private doSubmitWorkflow(tool: ToolChip["id"]): void {
     const jobName = this.jobName();
     const numberOfDesigns = this.numberOfDesigns();
-    const formData: Record<string, unknown> = {
+    const formData = {
       id: jobName,
       sample_id: jobName,
       binder_name: jobName,
@@ -690,16 +696,21 @@ export default class DeNovoDesignComponent
       max_length: this.maxLength(),
       max_trajectories: numberOfDesigns,
       number_of_final_designs: numberOfDesigns,
+      ...(tool === "bindcraft" && {
+        chains: this.extractChainsForSubmission(this.targetHotspotResidues()),
+      }),
     };
 
-    // BindCraft submits a target chain list derived from the selected hotspot
-    // residues (deduplicated, e.g. "A12,A13" -> "A"). RFDiffusion doesn't take
-    // a chains input at all, so it's omitted from the payload entirely.
-    if (tool === "bindcraft") {
-      formData["chains"] = this.extractChainsForSubmission(
-        this.targetHotspotResidues()
-      );
-    }
+    const uploaded = this.uploadedPdb();
+    const workflowFormData: DeNovoDesignPayload = {
+      ...formData,
+      workflow: this.workflowCategory,
+      tool,
+      ...(uploaded && {
+        _pdbFilename: uploaded.file.name,
+        _pdbContent: uploaded.content,
+      }),
+    };
 
     this.workflowSubmission.isSubmitting.set(true);
 
@@ -707,19 +718,13 @@ export default class DeNovoDesignComponent
     // the CSV-samplesheet-generating dataset upload and reuse the PDB's own S3
     // URI (already synced into formData.starting_pdb) as the launch's s3InputKey.
     if (tool === "rfdiffusion") {
-      const s3InputKey = formData["starting_pdb"] as string | undefined;
+      const s3InputKey = formData.starting_pdb;
       if (!s3InputKey) {
         console.error("No PDB file uploaded for rfdiffusion submission");
         this.workflowSubmission.isSubmitting.set(false);
         this.showError("Please upload a PDB file before submitting.");
         return;
       }
-
-      const workflowFormData: DeNovoDesignPayload = {
-        ...formData,
-        workflow: "de-novo-design",
-        tool,
-      } as DeNovoDesignPayload;
 
       this.workflowSubmission.submitWorkflowWithDataset(
         workflowFormData,
@@ -751,12 +756,6 @@ export default class DeNovoDesignComponent
             );
             return;
           }
-
-          const workflowFormData: DeNovoDesignPayload = {
-            ...formData,
-            workflow: "de-novo-design",
-            tool,
-          } as DeNovoDesignPayload;
 
           this.workflowSubmission.submitWorkflowWithDataset(
             workflowFormData,

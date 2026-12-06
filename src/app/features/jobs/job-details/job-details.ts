@@ -1,17 +1,21 @@
 import {
   Component,
   computed,
+  DestroyRef,
+  ElementRef,
   effect,
   inject,
   OnInit,
   signal,
+  viewChild,
   ChangeDetectionStrategy,
 } from "@angular/core";
+import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { ActivatedRoute, Params, Router, RouterLink } from "@angular/router";
 import { SafeResourceUrl } from "@angular/platform-browser";
 import { DatePipe } from "@angular/common";
-import { EMPTY } from "rxjs";
-import { catchError, finalize } from "rxjs/operators";
+import { EMPTY, Observable, shareReplay, Subscription } from "rxjs";
+import { catchError, finalize, switchMap, tap } from "rxjs/operators";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import {
   heroArrowDownTray,
@@ -28,12 +32,15 @@ import { AlertComponent } from "../../../components/alert/alert.component";
 import { LoadingComponent } from "../../../components/loading/loading.component";
 import { DialogComponent } from "../../../components/dialog/dialog.component";
 import { ButtonComponent } from "../../../components/button/button.component";
+import { TooltipComponent } from "../../../components/tooltip/tooltip.component";
 import { SinglePredictionReportComponent } from "../components/single-prediction-report/single-prediction-report.component";
 import { JobResultsReportComponent } from "../components/job-results-report/job-results-report.component";
 import { WorkflowPapersComponent } from "../../workflows/components/workflow-papers/workflow-papers.component";
 import { ResultFileRef } from "../shared/prediction-results.utils";
+import { startBrowserDownload } from "../shared/download.utils";
 import { statusTagClass, type JobStatusUi } from "../shared/job-status.utils";
 import { formatToolName } from "../shared/job-tool.utils";
+import { getMaxScoreHint } from "../shared/job-score.utils";
 import {
   SCORE_DECIMALS,
   formatDecimals,
@@ -42,10 +49,14 @@ import { JobListItem, JobsService } from "../services/jobs.service";
 import { HealthService } from "../services/health.service";
 import {
   ResultLogsResponse,
+  ResultSettingParamsResponse,
   ResultsService,
 } from "../services/results.service";
 import { getWorkflowRunCitationKeys } from "../../citations/workflow-citations";
 import { environment } from "../../../../environments/environment";
+import { THEMES } from "../../../core/configs/themes.config";
+import { getErrorMessage } from "../../../core/utils/error.utils";
+import { readReusableJobSettings } from "../../workflows/shared/reusable-job-settings";
 
 type JobResultsTab = "results" | "files" | "settings" | "logs" | "citations";
 const DEFAULT_JOB_RESULTS_TAB: JobResultsTab = "settings";
@@ -168,6 +179,7 @@ const SETTING_LABEL_OVERRIDES: Record<string, string> = {
     LoadingComponent,
     DialogComponent,
     ButtonComponent,
+    TooltipComponent,
     SinglePredictionReportComponent,
     JobResultsReportComponent,
     WorkflowPapersComponent,
@@ -192,6 +204,7 @@ const SETTING_LABEL_OVERRIDES: Record<string, string> = {
 })
 export default class JobDetailsComponent implements OnInit {
   private route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
   private router = inject(Router);
   private jobsService = inject(JobsService);
   private resultsService = inject(ResultsService);
@@ -222,6 +235,14 @@ export default class JobDetailsComponent implements OnInit {
   settingsItems = signal<JobSettingItem[]>([]);
   settingsLoading = signal(false);
   settingsError = signal<string | null>(null);
+  private settingsRequest?: Observable<ResultSettingParamsResponse>;
+  private reuseRequest?: Subscription;
+  private readonly reuseButton = viewChild<
+    ButtonComponent,
+    ElementRef<HTMLElement>
+  >("reuseButton", { read: ElementRef });
+  readonly reusingSettings = signal(false);
+  readonly reuseError = signal<string | null>(null);
   logsItems = signal<string[]>([]);
   logsLoading = signal(false);
   logsError = signal<string | null>(null);
@@ -240,6 +261,13 @@ export default class JobDetailsComponent implements OnInit {
 
   /** Normalised name; also what picks the report's adapter, alongside the tool. */
   workflowName = computed(() => normalizeWorkflowName(this.job()?.workflow));
+  private readonly reuseWorkflow = computed(() =>
+    THEMES.flatMap((theme) => theme.workflows).find(
+      (workflow) =>
+        !workflow.disabled &&
+        normalizeWorkflowName(workflow.id) === this.workflowName()
+    )
+  );
 
   isSinglePrediction = computed(
     () => this.workflowName() === "single prediction"
@@ -457,8 +485,8 @@ export default class JobDetailsComponent implements OnInit {
         const filename =
           this.getDownloadFilename(
             response.headers.get("content-disposition")
-          ) ?? `${job.id}_results.zip`;
-        this.startBrowserDownload(response.body, filename);
+          ) ?? `${job.jobName}_results.zip`;
+        startBrowserDownload(response.body, filename);
       });
   }
 
@@ -491,7 +519,7 @@ export default class JobDetailsComponent implements OnInit {
           this.getDownloadFilename(
             response.headers.get("content-disposition")
           ) ?? this.getCategoryZipFilename(category, job.jobName);
-        this.startBrowserDownload(response.body, filename);
+        startBrowserDownload(response.body, filename);
       });
   }
 
@@ -500,10 +528,51 @@ export default class JobDetailsComponent implements OnInit {
       return;
     }
 
+    if (tab !== "settings") this.reuseRequest?.unsubscribe();
     this.activeTab.set(tab);
     if (tab === "logs") {
       this.loadLogs();
     }
+  }
+
+  reuseSettings(): void {
+    const job = this.job();
+    const workflow = this.reuseWorkflow();
+    if (!job || !this.settingsRequest || this.reusingSettings()) {
+      return;
+    }
+
+    this.reuseError.set(null);
+    this.reusingSettings.set(true);
+    this.reuseRequest = this.settingsRequest
+      .pipe(
+        switchMap((response) => {
+          if (this.job()?.id !== job.id) return EMPTY;
+          const settings = readReusableJobSettings(response.settingParams);
+          if (
+            response.runId !== job.id ||
+            !workflow ||
+            settings?.workflow !== workflow.id
+          ) {
+            throw new Error(
+              "This job did not save all the inputs needed to reuse its settings."
+            );
+          }
+          // Pass settings in memory so entity sequences, FASTA inputs, and PDB
+          // filenames and contents stay out of the URL and browser history.
+          return this.router.navigate([workflow.href], { info: settings });
+        }),
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.reusingSettings.set(false))
+      )
+      .subscribe({
+        error: (error: unknown) => this.reuseError.set(getErrorMessage(error)),
+      });
+  }
+
+  dismissReuseError(): void {
+    this.reuseError.set(null);
+    this.reuseButton()?.nativeElement.querySelector("button")?.focus();
   }
 
   isTabDisabled(tab: JobResultsTab): boolean {
@@ -514,7 +583,9 @@ export default class JobDetailsComponent implements OnInit {
     return this.isTerminalJob() ? "results" : DEFAULT_JOB_RESULTS_TAB;
   }
 
-  getSummaryItems(job: JobListItem): Array<{ label: string; value: string }> {
+  getSummaryItems(
+    job: JobListItem
+  ): Array<{ label: string; value: string; tooltip?: string }> {
     return [
       { label: "Workflow type", value: job.workflow || "N/A" },
       { label: "Tool", value: formatToolName(job.tool) || "N/A" },
@@ -524,6 +595,7 @@ export default class JobDetailsComponent implements OnInit {
       },
       {
         label: "Max score",
+        tooltip: getMaxScoreHint(job.workflow),
         value:
           job.score === null
             ? "N/A"
@@ -638,18 +710,6 @@ export default class JobDetailsComponent implements OnInit {
     );
   }
 
-  private startBrowserDownload(blob: Blob, filename: string): void {
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = filename;
-
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
-  }
-
   /** Opens a setting's raw text (e.g. the submitted FASTA) as plain text in a
    *  new tab, like the presigned FASTA links of the other workflows. */
   openSettingText(text: string): void {
@@ -708,7 +768,10 @@ export default class JobDetailsComponent implements OnInit {
 
   private loadSettings(): void {
     const job = this.job();
+    this.reuseRequest?.unsubscribe();
+    this.reuseError.set(null);
     if (!job) {
+      this.settingsRequest = undefined;
       this.settingsItems.set([]);
       this.settingsError.set(null);
       this.settingsLoading.set(false);
@@ -717,21 +780,25 @@ export default class JobDetailsComponent implements OnInit {
 
     this.settingsLoading.set(true);
     this.settingsError.set(null);
-    this.resultsService
-      .getJobSettingParams(job.id)
-      .pipe(
-        catchError((err) => {
-          console.error("Error loading job settings:", err);
-          this.settingsLoading.set(false);
-          this.settingsItems.set([]);
-          this.settingsError.set("Failed to load settings.");
-          return EMPTY;
-        })
-      )
-      .subscribe((response) => {
+    this.settingsRequest = this.resultsService.getJobSettingParams(job.id).pipe(
+      tap((response) => {
+        if (this.job()?.id !== job.id) return;
         this.settingsItems.set(this.normalizeSettings(response.settingParams));
+        this.settingsError.set(null);
         this.settingsLoading.set(false);
-      });
+      }),
+      takeUntilDestroyed(this.destroyRef),
+      shareReplay({ bufferSize: 1, refCount: true })
+    );
+    this.settingsRequest.subscribe({
+      error: (err: unknown) => {
+        if (this.job()?.id !== job.id) return;
+        console.error("Error loading job settings:", err);
+        this.settingsItems.set([]);
+        this.settingsError.set("Failed to load settings.");
+        this.settingsLoading.set(false);
+      },
+    });
   }
 
   private loadDownloads(): void {
