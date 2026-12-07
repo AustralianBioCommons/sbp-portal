@@ -804,8 +804,8 @@ describe("InteractionScreeningComponent", () => {
       fresh.detectChanges();
 
       expect(toolLabels()).toEqual([
-        "Boltz from 10 credits",
-        "ColabFold from 30 credits",
+        "Boltz from 10 credits From 1 credit per prediction · 10 minimum",
+        "ColabFold from 30 credits From 3 credits per prediction · 10 minimum",
       ]);
     });
 

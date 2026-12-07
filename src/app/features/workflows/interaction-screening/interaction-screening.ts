@@ -248,7 +248,13 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
       const bands = toolRates[tool.id];
       if (!bands?.length) return tool;
       const startingRate = Math.min(...bands.map((band) => band.multiplier));
-      return { ...tool, credits: startingRate * this.minimumQuantity };
+      return {
+        ...tool,
+        credits: startingRate * this.minimumQuantity,
+        description: `From ${startingRate} ${
+          startingRate === 1 ? "credit" : "credits"
+        } per prediction · ${this.minimumQuantity} minimum`,
+      };
     });
   });
   selectedToolLabel: Signal<string> = computed(() =>
