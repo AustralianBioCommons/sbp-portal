@@ -36,6 +36,7 @@ describe("InteractionScreeningAboutComponent", () => {
     expect(text).toContain("Query Sequences");
     expect(text).toContain("Target Sequences");
     expect(text).toContain("Minimum: 10 query–target pairs");
+    expect(text).toContain("Maximum length: 4000 per combination");
     expect(element.querySelectorAll("app-citation-link").length).toBe(5);
 
     const singlePredictionLinks = Array.from(element.querySelectorAll("a"))
