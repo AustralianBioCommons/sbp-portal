@@ -58,7 +58,7 @@ function multiFastaValidator(
 }
 
 /** Maximum combined amino-acid length of each query × target pair. */
-const MAX_PAIR_AA_LENGTH = 1000;
+const MAX_PAIR_AA_LENGTH = 4000;
 
 /**
  * Every query × target pair is predicted as one complex, so each pair's
@@ -405,7 +405,7 @@ export default class InteractionScreeningComponent extends WorkflowPageBase {
   getPairLengthError(): string {
     const err = this.form.errors?.["maxPairLength"];
     if (!err) return "";
-    return `Query "${err.query}" and target "${err.target}" have ${err.actual} amino acids combined. Each query and target pair must not exceed ${err.max}`;
+    return `Query "${err.query}" and target "${err.target}" have ${err.actual} amino acids combined. Each query and target pair must not exceed ${err.max} amino acids.`;
   }
 
   hasDuplicateSequencesError(): boolean {
