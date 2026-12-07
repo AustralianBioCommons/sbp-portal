@@ -417,38 +417,35 @@ describe("InteractionScreeningComponent", () => {
     expect(component.getTargetError()).toBe("");
   });
 
-  it("should show pair-length error when any query + target pair exceeds 1000 aa", () => {
-    // Longest query (600) + longest target (401) = 1001
-    const queryFasta = [
-      `>short\n${"A".repeat(10)}`,
-      `>longq\n${"A".repeat(600)}`,
-    ].join("\n");
-    const targetFasta = [
-      `>longt\n${"A".repeat(401)}`,
-      `>tiny\n${"A".repeat(5)}`,
-    ].join("\n");
-    component.form.controls.queryFasta.setValue(queryFasta);
-    component.form.controls.targetFasta.setValue(targetFasta);
+  it("should show a pair-length error when any query + target pair exceeds 4000 amino acids", () => {
+    fillValidForm();
+    component.form.patchValue({
+      queryFasta: `${VALID_QUERY}\n>longq\n${"A".repeat(2000)}`,
+      targetFasta: `>longt\n${"G".repeat(2001)}\n${VALID_TARGET}`,
+    });
 
     expect(component.hasPairLengthError()).toBe(true);
     const msg = component.getPairLengthError();
     expect(msg).toContain('"longq"');
     expect(msg).toContain('"longt"');
-    expect(msg).toContain("1001");
+    expect(msg).toContain("4001 amino acids combined");
+    expect(msg).toContain("must not exceed 4000 amino acids");
     expect(component.isSectionValid("input-config")).toBe(false);
   });
 
-  it("should allow pairs up to 1000 aa even when the overall total is larger", () => {
-    // Every pair is 500 + 500 = 1000; overall total is 10 × 500 + 500 = 5500
-    const queryFasta = Array.from(
-      { length: 10 },
-      (_, i) => `>q${i}\n${"A".repeat(500)}`
-    ).join("\n");
-    component.form.controls.queryFasta.setValue(queryFasta);
-    component.form.controls.targetFasta.setValue(`>t\n${"A".repeat(500)}`);
+  it("should allow pairs up to 4000 amino acids even when the overall total is larger", () => {
+    fillValidForm();
+    component.form.patchValue({
+      queryFasta: Array.from(
+        { length: 10 },
+        (_, i) => `>q${i}\n${"A".repeat(2000)}`
+      ).join("\n"),
+      targetFasta: `>t\n${"G".repeat(2000)}`,
+    });
 
     expect(component.hasPairLengthError()).toBe(false);
     expect(component.getPairLengthError()).toBe("");
+    expect(component.isFormValid()).toBe(true);
   });
 
   // ── 13. hasProductError / getProductError ─────────────────────────────
@@ -804,8 +801,8 @@ describe("InteractionScreeningComponent", () => {
       fresh.detectChanges();
 
       expect(toolLabels()).toEqual([
-        "Boltz from 10 credits",
-        "ColabFold from 30 credits",
+        "Boltz from 10 credits From 1 credit per prediction · 10 minimum",
+        "ColabFold from 30 credits From 3 credits per prediction · 10 minimum",
       ]);
     });
 
