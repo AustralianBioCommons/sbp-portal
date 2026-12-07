@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.2.0](https://github.com/AustralianBioCommons/sbp-portal/compare/v1.1.1...v1.2.0) (2026-12-07)
+
+
+### Features
+
+* add chain coloring toggle to single prediction report and improve keyboard navigation for accessibility (SBP-742 SBP-730) ([a0c3ba1](https://github.com/AustralianBioCommons/sbp-portal/commit/a0c3ba136d5478ea28a97cf0d1f899aab327a00e))
+* add download functionality for job results and update job details UI ([e958f95](https://github.com/AustralianBioCommons/sbp-portal/commit/e958f957850269cc64a1ceae8b6a2f1377be8ec7))
+* add download functionality for job results and update job details UI (SBP-697 SBP-701) ([c8df878](https://github.com/AustralianBioCommons/sbp-portal/commit/c8df878a3e75911261d5e56890d2505fa254519b))
+* add error handling for job deletion and display alert on failure ([fc2b642](https://github.com/AustralianBioCommons/sbp-portal/commit/fc2b64262694dc76f3726231b586196d8887898f))
+* add single prediction report chain coloring toggle and improve keyboard navigation ([91ba5d5](https://github.com/AustralianBioCommons/sbp-portal/commit/91ba5d581627793042a7c5a0c494cb7f5991db30))
+* add zod validation for reusable job settings and improve settings handling ([01953fb](https://github.com/AustralianBioCommons/sbp-portal/commit/01953fbecd6180554efbe60dd0501dbea10d9410))
+* calculate bulk prediction cost on bulk prediction form ([729dfad](https://github.com/AustralianBioCommons/sbp-portal/commit/729dfad050ff8b81caa25d4a715c8edc0a033717))
+* enforce limit on chains per entry for bulk prediction (SBP-745) ([ddf98af](https://github.com/AustralianBioCommons/sbp-portal/commit/ddf98afc35efc8e42cac328108959dd413bb742d))
+* enforce limit on chains per entry for bulk prediction (SBP-745) ([5d0ebb5](https://github.com/AustralianBioCommons/sbp-portal/commit/5d0ebb51ccc59044d05756b1f19bc291cee45a21))
+* implement download functionality for prediction files & update example output screenshots ([7fa1a5b](https://github.com/AustralianBioCommons/sbp-portal/commit/7fa1a5b0859f0d10197e38aa3b8fef310ac46ce1))
+* implement download functionality for prediction files & update example output screenshots ([0eefc6e](https://github.com/AustralianBioCommons/sbp-portal/commit/0eefc6e1dba90f1c9b67426927f7de9c2ea2e6ae))
+* implement reusable job settings handling ([5b8edeb](https://github.com/AustralianBioCommons/sbp-portal/commit/5b8edebc2c605b59cc0c21a13573dba1a5419a95))
+* implement reusable job settings handling (SBP-741) ([5f109fb](https://github.com/AustralianBioCommons/sbp-portal/commit/5f109fbaf6da5f4ad72a2e7fb4897404efa4a4ea))
+* increase bulk prediction limit to 4000 ([2f96406](https://github.com/AustralianBioCommons/sbp-portal/commit/2f9640639af3e37288b4d124a0b04a5bd6857d51))
+* increase bulk prediction validation limit to 4000 (SBP-704) ([77a51cc](https://github.com/AustralianBioCommons/sbp-portal/commit/77a51cce0c95217f4ea87338443cdd4344c41e99))
+* max score tooltips & UI/content tweaks ([c1e58c7](https://github.com/AustralianBioCommons/sbp-portal/commit/c1e58c7c4a24b67cb77ef6e8bec094a6383a52b9))
+* new home page & updated bulk prediction tool selector ([f348d22](https://github.com/AustralianBioCommons/sbp-portal/commit/f348d22abb06e808dfd21af18f2ca528f8becf38))
+* remove random seed from about & forms ([75c788b](https://github.com/AustralianBioCommons/sbp-portal/commit/75c788b8add7a2f0acb10cf3dcdb42582c7a07e2))
+* replace query, target by their ids ([45a0dd2](https://github.com/AustralianBioCommons/sbp-portal/commit/45a0dd2dae5b48ac97c4cbfa95505f89f7d8c855))
+* replace query, target by their ids ([0ab3866](https://github.com/AustralianBioCommons/sbp-portal/commit/0ab38662e91eadd03fb4789c3b20a036828630b8))
+* update bulk prediction credit calculations (SBP-703) ([9c1fcb5](https://github.com/AustralianBioCommons/sbp-portal/commit/9c1fcb5d021ad290147d41368220c888b1fe1715))
+* update credit costs for bulk prediction and interaction screening (SBP-734) ([#206](https://github.com/AustralianBioCommons/sbp-portal/issues/206)) ([77b6dfd](https://github.com/AustralianBioCommons/sbp-portal/commit/77b6dfde18d549acffa8ec1cb3a310a2daad5ca1))
+* update filename handling for browser download in JobResultsReportComponent ([ef43f98](https://github.com/AustralianBioCommons/sbp-portal/commit/ef43f9852b081abd4861d4e4186e4f7896653543))
+* various UI optimizations ([42a8f89](https://github.com/AustralianBioCommons/sbp-portal/commit/42a8f89c67afcce5b8b18a60662034b6fe4ea5bf))
+
+
+### Bug Fixes
+
+* consistent decimal places for max scores ([00aeb1c](https://github.com/AustralianBioCommons/sbp-portal/commit/00aeb1c3842ea9be06e4d63858c6d11636a61f58))
+* consistent decimal places for max scores ([3c86261](https://github.com/AustralianBioCommons/sbp-portal/commit/3c8626159515a44ca465923d943770dc402f33e9))
+* interaction screening validation limits and credit info ([#210](https://github.com/AustralianBioCommons/sbp-portal/issues/210)) ([d180e81](https://github.com/AustralianBioCommons/sbp-portal/commit/d180e818b12e07b576ffae56838278ca3e3e0a64))
+* missing tooltips on interaction screening tool selection (SBP-734) ([#207](https://github.com/AustralianBioCommons/sbp-portal/issues/207)) ([91a14a3](https://github.com/AustralianBioCommons/sbp-portal/commit/91a14a3218098ecec51b4afe1366af55e13fa8af))
+* remove unused diagram ([13d9ed5](https://github.com/AustralianBioCommons/sbp-portal/commit/13d9ed5729512129b9d4048efa8c35de95b3b151))
+* resync staging ([aafbcfb](https://github.com/AustralianBioCommons/sbp-portal/commit/aafbcfb1d08d3007d2d22af47d11161681f705f1))
+* resync staging with dev ([4765fe5](https://github.com/AustralianBioCommons/sbp-portal/commit/4765fe5badd598f25e50bda83769f2c6de37886b))
+* steamline font size, padding, margin, spacing accross all pages & update prettier to 3.10 ([a610d68](https://github.com/AustralianBioCommons/sbp-portal/commit/a610d68ed68b84cfd98962e34e32f1e83bc9d00a))
+* update background styling in workflow layout to use image instead of gradient ([7b50613](https://github.com/AustralianBioCommons/sbp-portal/commit/7b50613cb6412d152513df2a26e71acbc3795f0b))
+* update http-server command for Angular routing and update credit summary text ([65d0c36](https://github.com/AustralianBioCommons/sbp-portal/commit/65d0c3655e44d65d8967626265e51bab08593a93))
+
 ## [1.1.1](https://github.com/AustralianBioCommons/sbp-portal/compare/v1.1.0...v1.1.1) (2026-10-15)
 
 
