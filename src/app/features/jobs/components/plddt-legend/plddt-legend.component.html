@@ -3,7 +3,18 @@
     <li class="min-w-0 flex-1 space-y-2">
       <p class="text-center text-xs text-gray-600">
         <span class="font-medium text-gray-900">{{ band.label }}</span>
-        ({{ band.range }})
+        @if (compact()) {
+          <span
+            class="ms-1 inline-block"
+            [title]="band.range"
+            aria-hidden="true"
+          >
+            ({{ band.shortRange }})
+          </span>
+          <span class="sr-only">({{ band.range }})</span>
+        } @else {
+          ({{ band.range }})
+        }
       </p>
       <div
         class="h-2 rounded-full"

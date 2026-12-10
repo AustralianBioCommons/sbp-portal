@@ -47,29 +47,51 @@ import {
 import { Camera } from "molstar/lib/mol-canvas3d/camera";
 import { StateTransforms } from "molstar/lib/mol-plugin-state/transforms";
 import { Color } from "molstar/lib/mol-util/color";
+import { getColorListFromName } from "molstar/lib/mol-util/color/lists";
+import {
+  ChainIdColorTheme,
+  ChainIdColorThemeProvider,
+} from "molstar/lib/mol-theme/color/chain-id";
 import { MolScriptBuilder as MS } from "molstar/lib/mol-script/language/builder";
 import { compile } from "molstar/lib/mol-script/runtime/query/compiler";
 import { isPolymer } from "molstar/lib/mol-model/structure/model/types";
 import { OrderedSet } from "molstar/lib/mol-data/int";
+import type { ResidueRef } from "../../../jobs/shared/prediction-results.utils";
 import {
-  ResidueRef,
-  StructureFormat,
-} from "../../../jobs/shared/prediction-results.utils";
+  BINDER_COLOR,
+  TARGET_COLOR,
+  type StructureSource,
+} from "./structure-viewer.model";
 
 /** An extension theme, so it falls outside the colour union `addRepresentation`
  *  is typed with — hence the cast. */
 const PLDDT_COLOR_THEME = "plddt-confidence" as "uniform";
 
+const CHAIN_COLOR_PARAMS = {
+  ...ChainIdColorThemeProvider.defaultValues,
+  palette: {
+    name: "colors",
+    params: {
+      list: {
+        kind: "set",
+        colors: getColorListFromName("many-distinct").list.map((entry) =>
+          Color.interpolate(
+            Color.fromColorListEntry(entry),
+            Color(0xffffff),
+            0.18
+          )
+        ),
+      },
+    },
+  },
+} satisfies typeof ChainIdColorThemeProvider.defaultValues;
+
 /** gray-400, for everything outside an isolated selection. */
 const MUTED_STRUCTURE_COLOR = Color(0x99a1af);
 
 /** The `binder-target` colours: orange for the binder, blue for the target. */
-const BINDER_STRUCTURE_COLOR = Color(0xea8b0b);
-const TARGET_STRUCTURE_COLOR = Color(0x0284c7);
-
-/** `binder-target` colours as CSS */
-export const BINDER_COLOR = Color.toHexStyle(BINDER_STRUCTURE_COLOR);
-export const TARGET_COLOR = Color.toHexStyle(TARGET_STRUCTURE_COLOR);
+const BINDER_STRUCTURE_COLOR = Color.fromHexStyle(BINDER_COLOR);
+const TARGET_STRUCTURE_COLOR = Color.fromHexStyle(TARGET_COLOR);
 
 /** Selects the named chain, or everything else, depending on the relation. */
 function chainQuery(relation: typeof MS.core.rel.eq, chainId: string) {
@@ -116,13 +138,6 @@ const STRUCTURE_PARTS = [
 
 /** Mol*'s defaults (8 and 4) frame a few residues far too close. */
 const ISOLATE_FOCUS = { minRadius: 18, extraRadius: 8, durationMs: 250 };
-
-export interface StructureSource {
-  content: string;
-  format: StructureFormat;
-  /** Label shown in the Mol* state tree. */
-  label: string;
-}
 
 /** One residue while the index is being built; `atoms` is empty for a polymer. */
 interface ResidueToken {
@@ -203,6 +218,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
   structureResiduesDetected = output<Map<string, Set<number>>>();
   /** Polymer residues in sequence order; positions line up with PAE rows and columns. */
   residueIndexDetected = output<ResidueRef[]>();
+  chainColorsDetected = output<ReadonlyMap<string, string>>();
   /** A malformed or unsupported file, which the caller cannot see from the fetch. */
   loadError = output<string>();
 
@@ -220,6 +236,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
   private selectionUpdate = Promise.resolve();
   private selectionRequestId = 0;
   private formSubmitAbortCtrl: AbortController | null = null;
+  private logoObserver?: MutationObserver;
   private readonly zone = inject(NgZone);
   /** Suppresses residuesSelected while a programmatic selection is applied, so
    *  it cannot echo back to the parent. */
@@ -338,6 +355,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
     this.selectionRequestId++;
     this.cleanupSubscription();
     this.formSubmitAbortCtrl?.abort();
+    this.logoObserver?.disconnect();
     this.formSubmitAbortCtrl = null;
     void this.viewer?.plugin?.clear();
   }
@@ -556,6 +574,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
         }
         this.hookSelection();
         this.preventButtonFormSubmit();
+        this.labelViewportLogo();
       } else {
         await this.viewer.plugin.clear();
         this.cleanupSubscription();
@@ -845,9 +864,29 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
       (structure) => structure.components
     );
     try {
-      await component.updateRepresentationsTheme(components, {
-        color: theme === "plddt" ? PLDDT_COLOR_THEME : "chain-id",
-      });
+      if (theme === "plddt") {
+        await component.updateRepresentationsTheme(components, {
+          color: PLDDT_COLOR_THEME,
+        });
+      } else {
+        await component.updateRepresentationsTheme<
+          "chain-id" | "element-symbol",
+          never
+        >(components, (_, representation) =>
+          representation.cell.transform.params?.type.name === "cartoon"
+            ? { color: "chain-id", colorParams: CHAIN_COLOR_PARAMS }
+            : {
+                color: "element-symbol",
+                colorParams: {
+                  lightness: 0,
+                  carbonColor: {
+                    name: "chain-id",
+                    params: CHAIN_COLOR_PARAMS,
+                  },
+                },
+              }
+        );
+      }
     } catch (e) {
       console.warn("Mol* structure colouring failed:", e);
     }
@@ -976,13 +1015,17 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
         this.plugin?.managers.structure.hierarchy.current?.structures ?? [];
       const residueMap = new Map<string, Set<number>>();
       const tokens = new Map<string, Map<number, ResidueToken>>();
+      const chainColors = new Map<string, string>();
 
       for (const s of structures) {
         const structure = s.cell.obj?.data as Structure | undefined;
         if (!structure) continue;
+        const chainTheme = ChainIdColorTheme({ structure }, CHAIN_COLOR_PARAMS);
+        const location = StructureElement.Location.create(structure);
         for (const unit of structure.units) {
           if (!Unit.isAtomic(unit)) continue;
           try {
+            location.unit = unit;
             const { atomicHierarchy } = unit.model;
             const residueIdx = atomicHierarchy.residueAtomSegments.index;
             const chainIdx = atomicHierarchy.chainAtomSegments.index;
@@ -994,7 +1037,14 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
               const chain = chainIdVal(chainIdx[atomIdx]);
               const resIdx = residueIdx[atomIdx];
               const resNum = seqIdVal(resIdx);
-              if (!residueMap.has(chain)) residueMap.set(chain, new Set());
+              if (!residueMap.has(chain)) {
+                residueMap.set(chain, new Set());
+                location.element = atomIdx;
+                chainColors.set(
+                  chain,
+                  Color.toHexStyle(chainTheme.color(location, false))
+                );
+              }
               residueMap.get(chain)!.add(resNum);
 
               if (!tokens.has(chain)) tokens.set(chain, new Map());
@@ -1023,6 +1073,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
           this.structureResiduesDetected.emit(residueMap);
           this.sequenceLengthDetected.emit(total);
           this.residueIndexDetected.emit(residueIndex);
+          this.chainColorsDetected.emit(chainColors);
         });
       }
     } catch {
@@ -1048,6 +1099,21 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
               : token.atoms.map((atom) => ({ chain, seq, atom }))
           )
       );
+  }
+
+  /** Mol* recreates its image-only project link when the viewport empties. */
+  private labelViewportLogo(): void {
+    const viewport = document
+      .getElementById(this.containerId)
+      ?.querySelector(".msp-viewport");
+    if (!viewport) return;
+    const label = () =>
+      viewport
+        .querySelector("a.msp-logo")
+        ?.setAttribute("aria-label", "Mol* project");
+    label();
+    this.logoObserver = new MutationObserver(label);
+    this.logoObserver.observe(viewport, { childList: true });
   }
 
   /** Prevent any <button> inside the viewer from submitting the parent form. */
