@@ -1,27 +1,24 @@
 import {
   Component,
-  DestroyRef,
   computed,
   effect,
   inject,
   input,
   output,
   signal,
+  viewChild,
   ChangeDetectionStrategy,
 } from "@angular/core";
 import type { WritableSignal } from "@angular/core";
-import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
-import { EMPTY, Observable, catchError, finalize } from "rxjs";
+import { EMPTY, Subscription, catchError } from "rxjs";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import {
   heroArrowPath,
   heroExclamationCircle,
   heroLifebuoy,
 } from "@ng-icons/heroicons/outline";
-import {
-  MolstarViewerComponent,
-  StructureSource,
-} from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import type { StructureSource } from "../../../workflows/components/molstar-viewer/structure-viewer.model";
 import { ChainMatrixComponent } from "../chain-matrix/chain-matrix.component";
 import { PlddtLegendComponent } from "../plddt-legend/plddt-legend.component";
 import { MsaCoverageComponent } from "../msa-coverage/msa-coverage.component";
@@ -41,6 +38,7 @@ import {
   PredictionMetric,
   ResidueRef,
   ResultFileRef,
+  StructureArtifact,
   buildChainPairMatrix,
   findChainwiseArtifact,
   findMetricArtifact,
@@ -80,40 +78,87 @@ import {
   styleUrl: "./single-prediction-report.component.scss",
 })
 export class SinglePredictionReportComponent {
+  private readonly msaPlot = viewChild<MsaCoverageComponent>("msaPlot");
+  private readonly viewerLoadFailure = viewChild("viewerLoadFailure");
+  protected readonly structureViewer =
+    viewChild<MolstarViewerComponent>("viewer");
   runId = input.required<string>();
   files = input<readonly ResultFileRef[]>([]);
   filesLoading = input(false);
   filesError = input<string | null>(null);
 
   private readonly resultsService = inject(ResultsService);
-  private readonly destroyRef = inject(DestroyRef);
 
   readonly structureSource = signal<StructureSource | null>(null);
   readonly structureError = signal<string | null>(null);
   readonly colorTheme = signal<"plddt" | "chain-id">("plddt");
+  readonly colorOptions = [
+    { value: "plddt", label: "pLDDT" },
+    { value: "chain-id", label: "Chain" },
+  ] as const;
 
   readonly paeMatrix = signal<PaeMatrix | null>(null);
   readonly paeError = signal<string | null>(null);
 
-  /** Outstanding requests, so the report shows one spinner and renders at once. */
-  private readonly pendingRequests = signal(0);
-
-  readonly loading = computed(
-    () => this.filesLoading() || this.pendingRequests() > 0
-  );
-
   readonly residueIndex = signal<ResidueRef[]>([]);
+  private readonly indexedChains = computed(
+    () => new Set(this.residueIndex().map(({ chain }) => chain))
+  );
+  readonly chainColors = signal<ReadonlyMap<string, string>>(new Map());
   readonly selectedIndices = signal<number[]>([]);
+  readonly selectionReadout = computed(() => {
+    const indices = this.selectedIndices();
+    if (!indices.length) return "";
+
+    const residues = this.residueIndex();
+    const label = ({ chain, seq }: ResidueRef) => `${chain}:${seq}`;
+    const selected = new Set<string>();
+    for (const index of indices) {
+      const residue = residues[index];
+      if (residue) selected.add(label(residue));
+    }
+    if (!selected.size) return "";
+
+    const ranges: { first: string; last: string }[] = [];
+    let range: (typeof ranges)[number] | undefined;
+    let previous: ResidueRef | undefined;
+    // A ligand's atom tokens all represent the same selected residue.
+    for (const residue of residues) {
+      const name = label(residue);
+      if (!selected.has(name)) {
+        range = undefined;
+        continue;
+      }
+
+      if (
+        !range ||
+        (previous?.chain === residue.chain && residue.seq > previous.seq + 1)
+      ) {
+        range = { first: name, last: name };
+        ranges.push(range);
+      } else {
+        range.last = name;
+      }
+      previous = residue;
+    }
+
+    const summary = ranges
+      .map(({ first, last }) => (first === last ? first : `${first}–${last}`))
+      .join(", ");
+    const unit = selected.size === 1 ? "residue" : "residues";
+    return `${summary} (${selected.size} ${unit})`;
+  });
+
   /** Fresh object each request so an identical selection still re-applies. */
   readonly viewerSelectionRequest = signal<{ tokens: string } | null>(null);
-
-  private structureRequest = 0;
-  private paeRequest = 0;
 
   readonly structureArtifact = computed(() =>
     findStructureArtifact(this.files())
   );
   readonly paeArtifact = computed(() => findPaeArtifact(this.files()));
+  readonly paeLoading = computed(
+    () => !!this.paeArtifact() && !this.paeMatrix() && !this.paeError()
+  );
   readonly ptmArtifact = computed(() =>
     findMetricArtifact(this.files(), "ptm")
   );
@@ -128,6 +173,9 @@ export class SinglePredictionReportComponent {
   readonly chainIptmArtifact = computed(() =>
     findChainwiseArtifact(this.files(), "iptm")
   );
+  readonly chainPtmArtifact = computed(() =>
+    findChainwiseArtifact(this.files(), "ptm")
+  );
 
   private readonly ptm = signal<number | null>(null);
   private readonly iptm = signal<number | null>(null);
@@ -135,8 +183,9 @@ export class SinglePredictionReportComponent {
   readonly msaCoverage = signal<MsaCoverage | null>(null);
   readonly msaError = signal<string | null>(null);
 
-  private readonly ipsaeScores = signal<ChainPairScore[]>([]);
-  private readonly chainIptmScores = signal<ChainPairScore[]>([]);
+  readonly ipsaeScores = signal<ChainPairScore[]>([]);
+  readonly chainIptmScores = signal<ChainPairScore[]>([]);
+  readonly chainPtmScores = signal<ChainPairScore[]>([]);
 
   readonly ipsaeMatrix = computed(() =>
     buildChainPairMatrix(this.ipsaeScores())
@@ -150,8 +199,15 @@ export class SinglePredictionReportComponent {
   readonly hasChainIptmMatrix = computed(
     () => this.chainIptmMatrix().chains.length > 0
   );
-  readonly hasInterfaceMatrices = computed(
-    () => this.hasIpsaeMatrix() || this.hasChainIptmMatrix()
+  readonly showIpsaeTable = computed(
+    () => this.needsChainTable(this.ipsaeScores()) && this.hasIpsaeMatrix()
+  );
+  readonly showIptmTable = computed(
+    () =>
+      this.needsChainTable(this.chainIptmScores()) && this.hasChainIptmMatrix()
+  );
+  readonly showChainTables = computed(
+    () => this.showIpsaeTable() || this.showIptmTable()
   );
 
   /** Global confidence scores; ipTM only exists for multimers. */
@@ -188,6 +244,7 @@ export class SinglePredictionReportComponent {
     "",
     "To make a selection:",
     "- Drag a block on the PAE matrix to select those residues",
+    "- Click a block in ipTM or ipSAE to select its chains",
     "- The rest of the structure is greyed out while a block is selected",
     "- Clear the selection with the (×) button in the corner of the block",
   ].join("\n");
@@ -198,7 +255,7 @@ export class SinglePredictionReportComponent {
   /** Only the structure is fatal; an unusable PAE just reports itself in its panel. */
   readonly coreUnavailable = computed(
     () =>
-      !this.loading() &&
+      !this.filesLoading() &&
       (!!this.filesError() ||
         this.missingStructure() ||
         !!this.structureError())
@@ -215,75 +272,94 @@ export class SinglePredictionReportComponent {
       if (this.coreUnavailable()) this.unavailable.emit();
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
       const artifact = this.structureArtifact();
-      if (!artifact) {
-        this.structureSource.set(null);
-        this.structureError.set(null);
-        return;
+      this.structureSource.set(null);
+      this.structureError.set(null);
+      this.residueIndex.set([]);
+      this.chainColors.set(new Map());
+      this.selectedIndices.set([]);
+      this.viewerSelectionRequest.set(null);
+      if (artifact) {
+        const request = this.loadStructure(this.runId(), artifact);
+        onCleanup(() => request.unsubscribe());
       }
-      this.loadStructure(runId, artifact.key, artifact.format, artifact.label);
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
       const artifact = this.paeArtifact();
-      if (!artifact) {
-        this.paeMatrix.set(null);
-        this.paeError.set(null);
-        return;
+      this.paeMatrix.set(null);
+      this.paeError.set(null);
+      if (artifact) {
+        const request = this.loadPae(this.runId(), artifact.key);
+        onCleanup(() => request.unsubscribe());
       }
-      this.loadPae(runId, artifact.key);
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
       const artifact = this.ptmArtifact();
       this.ptm.set(null);
-      if (artifact) this.loadScore(runId, artifact.key, "ptm");
+      if (artifact) {
+        const request = this.loadScore(this.runId(), artifact.key, "ptm");
+        onCleanup(() => request.unsubscribe());
+      }
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
       const artifact = this.iptmArtifact();
       this.iptm.set(null);
-      if (artifact) this.loadScore(runId, artifact.key, "iptm");
-    });
-
-    effect(() => {
-      const runId = this.runId();
-      const artifact = this.msaArtifact();
-      if (!artifact) {
-        this.msaCoverage.set(null);
-        this.msaError.set(null);
-        return;
+      if (artifact) {
+        const request = this.loadScore(this.runId(), artifact.key, "iptm");
+        onCleanup(() => request.unsubscribe());
       }
-      this.loadMsa(runId, artifact.key);
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
+      const artifact = this.msaArtifact();
+      this.msaCoverage.set(null);
+      this.msaError.set(null);
+      if (artifact && this.msaPlot()) {
+        const request = this.loadMsa(this.runId(), artifact.key);
+        onCleanup(() => request.unsubscribe());
+      }
+    });
+
+    effect((onCleanup) => {
       const artifact = this.ipsaeArtifact();
       this.ipsaeScores.set([]);
       if (artifact) {
-        this.loadChainPairScores(runId, artifact.key, this.ipsaeScores, () =>
-          this.ipsaeArtifact()
+        const request = this.loadChainPairScores(
+          this.runId(),
+          artifact.key,
+          this.ipsaeScores
         );
+        onCleanup(() => request.unsubscribe());
       }
     });
 
-    effect(() => {
-      const runId = this.runId();
+    effect((onCleanup) => {
       const artifact = this.chainIptmArtifact();
       this.chainIptmScores.set([]);
       if (artifact) {
-        this.loadChainPairScores(
-          runId,
+        const request = this.loadChainPairScores(
+          this.runId(),
           artifact.key,
-          this.chainIptmScores,
-          () => this.chainIptmArtifact()
+          this.chainIptmScores
         );
+        onCleanup(() => request.unsubscribe());
+      }
+    });
+
+    effect((onCleanup) => {
+      const artifact = this.chainPtmArtifact();
+      this.chainPtmScores.set([]);
+      if (artifact) {
+        const request = this.loadChainPairScores(
+          this.runId(),
+          artifact.key,
+          this.chainPtmScores
+        );
+        onCleanup(() => request.unsubscribe());
       }
     });
   }
@@ -311,65 +387,62 @@ export class SinglePredictionReportComponent {
     this.structureError.set("Failed to load the structure file.");
   }
 
-  // ── Loading ───────────────────────────────────────────────────────────────
+  private needsChainTable(scores: readonly ChainPairScore[]): boolean {
+    if (!scores.length) return false;
+    if (this.viewerLoadFailure()) return true;
+    if (this.paeLoading()) return false;
+    const matrix = this.paeMatrix();
+    if (!matrix) return true;
+    const residueCount = this.residueIndex().length;
+    if (!residueCount) return false;
+    if (matrix.size !== residueCount) return true;
 
-  /** Counted into `pendingRequests`, so the view waits for every fetch. `finalize`
-   *  covers success, failure and unsubscribe, so the count cannot stick. */
-  private fetchCounted(runId: string, key: string): Observable<string> {
-    this.pendingRequests.update((count) => count + 1);
-    return this.resultsService.getResultFileText(runId, key).pipe(
-      takeUntilDestroyed(this.destroyRef),
-      finalize(() => this.pendingRequests.update((count) => count - 1))
-    );
+    const chains = this.indexedChains();
+    return scores.some(({ pair }) => {
+      const [row, col] = pair.split(":");
+      return !!row && !!col && (!chains.has(row) || !chains.has(col));
+    });
   }
+
+  // ── Loading ───────────────────────────────────────────────────────────────
 
   private loadStructure(
     runId: string,
-    key: string,
-    format: StructureSource["format"],
-    label: string
-  ): void {
-    const request = ++this.structureRequest;
-    this.structureError.set(null);
-    this.structureSource.set(null);
-    this.residueIndex.set([]);
-
-    this.fetchCounted(runId, key)
+    artifact: StructureArtifact
+  ): Subscription {
+    return this.resultsService
+      .getResultFileText(runId, artifact.key)
       .pipe(
         catchError((err) => {
           console.error("Error loading structure file:", err);
-          if (request === this.structureRequest) {
-            this.structureError.set("Failed to load the structure file.");
-          }
+          this.structureError.set("Failed to load the structure file.");
           return EMPTY;
         })
       )
       .subscribe((content) => {
-        if (request !== this.structureRequest) return;
         if (!content.trim()) {
           this.structureError.set("The structure file is empty.");
           return;
         }
-        this.structureSource.set({ content, format, label });
+        this.structureSource.set({
+          content,
+          format: artifact.format,
+          label: artifact.label,
+        });
       });
   }
 
-  private loadMsa(runId: string, key: string): void {
-    this.msaError.set(null);
-    this.msaCoverage.set(null);
-
-    this.fetchCounted(runId, key)
+  private loadMsa(runId: string, key: string): Subscription {
+    return this.resultsService
+      .getResultFileText(runId, key)
       .pipe(
         catchError((err) => {
           console.error("Error loading the MSA:", err);
-          if (this.msaArtifact()?.key === key) {
-            this.msaError.set("Failed to load the alignment file.");
-          }
+          this.msaError.set("Failed to load the alignment file.");
           return EMPTY;
         })
       )
       .subscribe((content) => {
-        if (this.msaArtifact()?.key !== key) return;
         try {
           this.msaCoverage.set(parseMsaCoverage(content));
         } catch (err) {
@@ -384,10 +457,10 @@ export class SinglePredictionReportComponent {
   private loadChainPairScores(
     runId: string,
     key: string,
-    target: WritableSignal<ChainPairScore[]>,
-    current: () => ResultFileRef | null
-  ): void {
-    this.fetchCounted(runId, key)
+    target: WritableSignal<ChainPairScore[]>
+  ): Subscription {
+    return this.resultsService
+      .getResultFileText(runId, key)
       .pipe(
         catchError((err) => {
           console.warn(`Could not load per-chain scores from ${key}:`, err);
@@ -395,8 +468,6 @@ export class SinglePredictionReportComponent {
         })
       )
       .subscribe((content) => {
-        // Ignore a response for an artifact we have since moved off.
-        if (current()?.key !== key) return;
         target.set(parseChainPairScores(content));
       });
   }
@@ -406,10 +477,11 @@ export class SinglePredictionReportComponent {
     runId: string,
     key: string,
     metric: PredictionMetric
-  ): void {
+  ): Subscription {
     const target = metric === "ptm" ? this.ptm : this.iptm;
 
-    this.fetchCounted(runId, key)
+    return this.resultsService
+      .getResultFileText(runId, key)
       .pipe(
         catchError((err) => {
           console.warn(`Could not load the ${metric} score:`, err);
@@ -417,31 +489,21 @@ export class SinglePredictionReportComponent {
         })
       )
       .subscribe((content) => {
-        const current =
-          metric === "ptm" ? this.ptmArtifact() : this.iptmArtifact();
-        // Ignore a response for an artifact we have since moved off.
-        if (current?.key !== key) return;
         target.set(parseModelScore(content));
       });
   }
 
-  private loadPae(runId: string, key: string): void {
-    const request = ++this.paeRequest;
-    this.paeError.set(null);
-    this.paeMatrix.set(null);
-
-    this.fetchCounted(runId, key)
+  private loadPae(runId: string, key: string): Subscription {
+    return this.resultsService
+      .getResultFileText(runId, key)
       .pipe(
         catchError((err) => {
           console.error("Error loading PAE matrix:", err);
-          if (request === this.paeRequest) {
-            this.paeError.set("Failed to load the PAE matrix file.");
-          }
+          this.paeError.set("Failed to load the PAE matrix file.");
           return EMPTY;
         })
       )
       .subscribe((content) => {
-        if (request !== this.paeRequest) return;
         try {
           this.paeMatrix.set(parsePaeMatrix(content));
         } catch (err) {

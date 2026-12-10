@@ -11,6 +11,7 @@ const matrix: PaeMatrix = {
   ]),
   min: 0,
   max: 23,
+  mean: 11.125,
 };
 
 const residues: ResidueRef[] = [
@@ -23,6 +24,10 @@ const residues: ResidueRef[] = [
 describe("PaeMatrixComponent", () => {
   let fixture: ComponentFixture<PaeMatrixComponent>;
   let component: PaeMatrixComponent;
+  const surface = () =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+      '[role="application"]'
+    )!;
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -34,6 +39,8 @@ describe("PaeMatrixComponent", () => {
     fixture.componentRef.setInput("matrix", matrix);
     fixture.componentRef.setInput("residues", residues);
     fixture.detectChanges();
+    // Synthetic pointer events have no active pointer to capture.
+    spyOn(surface(), "setPointerCapture");
   });
 
   it("creates", () => {
@@ -41,10 +48,9 @@ describe("PaeMatrixComponent", () => {
   });
 
   it("summarises the whole matrix", () => {
-    const stats = component.overallStats();
-
-    expect(stats?.min).toBe(0);
-    expect(stats?.max).toBe(23);
+    expect(component.surfaceLabel()).toContain(
+      "Values range from 0.00 to 23.00 angstroms, mean 11.13."
+    );
   });
 
   it("is interactive once residues cover the matrix", () => {
@@ -323,7 +329,7 @@ describe("PaeMatrixComponent", () => {
     // The matrix arrives after the first render, so the wrapper does not exist
     // at startup and the observer has to attach when it appears.
     const host: HTMLElement = fixture.nativeElement;
-    host.style.width = "320px";
+    host.style.width = "190px";
     const canvas: HTMLCanvasElement = host.querySelector("canvas")!;
     await waitForDraw(canvas);
 
@@ -417,13 +423,14 @@ describe("PaeMatrixComponent", () => {
     expect(text).toContain("Bad matrix");
   });
 
-  /** `target` is a stub: setPointerCapture rejects an untracked pointer id. */
   const pointerAt = (type: string, x: number, y: number): PointerEvent => {
     const event = new PointerEvent(type, { pointerId: 1 });
+    const { left, top } = surface().getBoundingClientRect();
     Object.defineProperties(event, {
+      clientX: { value: left + x },
+      clientY: { value: top + y },
       offsetX: { value: x },
       offsetY: { value: y },
-      target: { value: { setPointerCapture: () => undefined } },
     });
     return event;
   };
@@ -441,6 +448,209 @@ describe("PaeMatrixComponent", () => {
     await waitForDraw(canvas);
     return canvas;
   };
+
+  it("shows chain labels in PAE, ipTM, and ipSAE", async () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    fixture.componentRef.setInput("chainIpsae", [{ pair: "A:B", value: 0.5 }]);
+    const canvas = await readyCanvas();
+    const { left, top, side } = component.plotRect();
+    const ratio = canvas.width / parseFloat(canvas.style.width);
+    const ctx = canvas.getContext("2d")!;
+    const bandAlpha = () =>
+      ctx.getImageData(
+        Math.round((left + side / 8) * ratio),
+        Math.round((top - 8) * ratio),
+        1,
+        1
+      ).data[3];
+
+    expect(bandAlpha()).toBe(255);
+
+    for (const mode of ["ipTM", "ipSAE"] as const) {
+      component.setMode(mode);
+      fixture.detectChanges();
+      await new Promise(requestAnimationFrame);
+      expect(bandAlpha()).toBe(255);
+    }
+  });
+
+  it("selects and reports a short ligand chain with an unreported ipSAE score", async () => {
+    const tokens: ResidueRef[] = Array.from({ length: 39 }, (_, index) => ({
+      chain: "A",
+      seq: index + 1,
+    }));
+    tokens.push({ chain: "B", seq: 1, atom: "ZN" });
+    fixture.componentRef.setInput("residues", tokens);
+    fixture.componentRef.setInput("matrix", {
+      size: tokens.length,
+      values: new Float32Array(tokens.length ** 2),
+      min: 0,
+      max: 0,
+      mean: 0,
+    });
+    fixture.componentRef.setInput("chainIpsae", [{ pair: "A:B", value: 0.5 }]);
+    await readyCanvas("320px");
+    component.setMode("ipSAE");
+
+    const emitted: number[][] = [];
+    component.selectionChange.subscribe((indices) => emitted.push(indices));
+    const y = component.plotRect().side - 12;
+    component.onPointerMove(pointerAt("pointermove", y, 15));
+    expect(component.tooltipScore()?.text).toBe("ipSAE 0.5000");
+    component.onPointerMove(pointerAt("pointermove", 15, y));
+    expect(component.tooltipScore()).toEqual({
+      chains: "Row chain B, column chain A",
+      text: "ipSAE unavailable",
+    });
+
+    component.onPointerDown(pointerAt("pointerdown", 15, y));
+    component.onPointerUp();
+    expect(component.region()).toEqual({
+      rowStart: 39,
+      rowEnd: 39,
+      colStart: 0,
+      colEnd: 38,
+    });
+    expect(emitted).toEqual([tokens.map((_, index) => index)]);
+  });
+
+  it("moves across score boxes and uses chainwise pTM in both modes", () => {
+    fixture.componentRef.setInput("chainIptm", [
+      { pair: "A:B", value: 0.6 },
+      { pair: "B:B", value: 0.83 },
+    ]);
+    fixture.componentRef.setInput("chainIpsae", [
+      { pair: "A:B", value: 0 },
+      { pair: "B:A", value: 0.21 },
+    ]);
+    fixture.componentRef.setInput("chainPtm", [{ pair: "A:A", value: 0.94 }]);
+    fixture.detectChanges();
+
+    component.setMode("ipTM");
+    component.cursor.set({ row: 0, col: 0 });
+    expect(component.announcement()).toContain("pTM 0.9400");
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(component.cursor()).toEqual({ row: 0, col: 2 });
+    expect(component.announcement()).toContain("ipTM 0.6000");
+
+    component.setMode("ipSAE");
+    expect(component.announcement()).toContain("ipSAE 0.0000");
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    expect(component.announcement()).toContain("pTM 0.8300");
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(component.region()).toEqual({
+      rowStart: 2,
+      rowEnd: 3,
+      colStart: 2,
+      colEnd: 3,
+    });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(component.announcement()).toBe(
+      "Row chain B, column chain A, ipSAE 0.2100."
+    );
+  });
+
+  it("snaps a drag across score boxes to their full extent", async () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    await readyCanvas();
+    component.setMode("ipTM");
+
+    const from = cellCentre(1, 1);
+    const to = cellCentre(0, 2);
+    component.onPointerDown(pointerAt("pointerdown", from.x, from.y));
+    component.onPointerMove(pointerAt("pointermove", to.x, to.y));
+    component.onPointerUp();
+
+    expect(component.region()).toEqual({
+      rowStart: 0,
+      rowEnd: 1,
+      colStart: 0,
+      colEnd: 3,
+    });
+  });
+
+  it("does not commit a score selection when Escape interrupts the click", async () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    await readyCanvas();
+    component.setMode("ipTM");
+    const emitted: number[][] = [];
+    component.selectionChange.subscribe((indices) => emitted.push(indices));
+
+    const { x, y } = cellCentre(0, 2);
+    component.onPointerDown(pointerAt("pointerdown", x, y));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    component.onPointerUp();
+
+    expect(component.region()).toBeNull();
+    expect(emitted).toEqual([[]]);
+  });
+
+  it("highlights the full row and column when a score box is clicked through a tooltip", async () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    fixture.componentRef.setInput("chainIpsae", [{ pair: "A:B", value: 0.5 }]);
+    const canvas = await readyCanvas();
+    const { left, top } = component.plotRect();
+    const ratio = canvas.width / parseFloat(canvas.style.width);
+    const ctx = canvas.getContext("2d")!;
+    const pixelAt = (x: number, y: number) =>
+      Array.from(
+        ctx.getImageData(
+          Math.round((left + x) * ratio),
+          Math.round((top + y) * ratio),
+          1,
+          1
+        ).data
+      );
+    const pixel = (row: number, col: number) => {
+      const { x, y } = cellCentre(row, col);
+      return pixelAt(x, y);
+    };
+
+    for (const mode of ["ipTM", "ipSAE"] as const) {
+      component.clearSelection();
+      component.setMode(mode);
+      fixture.detectChanges();
+      await new Promise(requestAnimationFrame);
+      const unselected = pixel(2, 0);
+
+      const { x, y } = cellCentre(0, 3);
+      const topAxis = pixelAt(x, -1);
+      const leftAxis = pixelAt(-1, y);
+      const unselectedEdge = pixelAt(x, 1);
+      component.onPointerMove(pointerAt("pointermove", x, y));
+      fixture.detectChanges();
+      const tooltip = fixture.debugElement.query(
+        (element) => "tooltipPanel" in element.references
+      ).nativeElement as HTMLElement;
+      const bounds = tooltip.getBoundingClientRect();
+      tooltip.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerId: 1,
+          clientX: bounds.right - 8,
+          clientY: bounds.top + 8,
+        })
+      );
+      surface().dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      fixture.detectChanges();
+      await new Promise(requestAnimationFrame);
+
+      expect(pixel(0, 0)).not.toEqual(unselected);
+      expect(pixel(2, 2)).toEqual(pixel(0, 0));
+      expect(pixel(2, 0)).toEqual(unselected);
+      expect(pixelAt(x, -1)).toEqual(topAxis);
+      expect(pixelAt(-1, y)).toEqual(leftAxis);
+      expect(pixelAt(x, 1)).not.toEqual(unselectedEdge);
+
+      clearHandle()!.click();
+      fixture.detectChanges();
+      await new Promise(requestAnimationFrame);
+
+      expect(document.activeElement).toBe(surface());
+      expect(component.activeTooltip()).toBeNull();
+      expect(pixelAt(x, 1)).toEqual(unselectedEdge);
+      expect(pixel(0, 0)).toEqual(unselected);
+    }
+  });
 
   it("emits the residues covered by a pointer drag", async () => {
     await readyCanvas();
@@ -624,12 +834,35 @@ describe("PaeMatrixComponent", () => {
     component.onPointerMove(pointerAt("pointermove", at.x, at.y));
     expect(component.tooltip()).not.toBeNull();
 
-    component.onPointerLeave();
+    component.onPointerLeave(new PointerEvent("pointerleave"));
     expect(component.tooltip()).toBeNull();
 
     component.onPointerMove(pointerAt("pointermove", at.x, at.y));
     component.onBlur();
     expect(component.tooltip()).toBeNull();
+  });
+
+  it("dismisses the ipTM tooltip when the pointer leaves a clicked score box for an axis", async () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    const canvas = await readyCanvas();
+    component.setMode("ipTM");
+    component.onFocus();
+
+    const { x, y } = cellCentre(0, 2);
+    component.onPointerMove(pointerAt("pointermove", x, y));
+    component.onPointerDown(pointerAt("pointerdown", x, y));
+    component.onPointerUp();
+    fixture.detectChanges();
+    expect(component.tooltipScore()?.text).toBe("ipTM 0.6000");
+
+    const host: HTMLElement = fixture.nativeElement;
+    const surface = host.querySelector('[role="application"]')!;
+    surface.dispatchEvent(
+      new PointerEvent("pointerleave", { relatedTarget: canvas })
+    );
+
+    expect(component.activeTooltip()).toBeNull();
+    expect(component.region()).not.toBeNull();
   });
 
   it("ignores a pointer outside the plot", async () => {
@@ -715,8 +948,7 @@ describe("PaeMatrixComponent", () => {
     expect(component.highlightBounds()).toBeNull();
   });
 
-  it("outlines the external highlight on the canvas", async () => {
-    fixture.componentRef.setInput("highlightedIndices", [0, 1]);
+  it("shades the selected PAE rows and columns and outlines their intersection", async () => {
     const canvas = await readyCanvas();
 
     const ratio = canvas.width / parseFloat(canvas.style.width);
@@ -724,6 +956,26 @@ describe("PaeMatrixComponent", () => {
     const side = component.plotRect().side;
     const cell = side / matrix.size;
     const ctx = canvas.getContext("2d")!;
+    const pixel = (row: number, col: number) =>
+      Array.from(
+        ctx.getImageData(
+          Math.round((padding.left + (col + 0.5) * cell) * ratio),
+          Math.round((padding.top + (row + 0.5) * cell) * ratio),
+          1,
+          1
+        ).data
+      );
+    const rowBefore = pixel(0, 3);
+    const colBefore = pixel(3, 0);
+    const unselected = pixel(3, 3);
+
+    fixture.componentRef.setInput("highlightedIndices", [0, 1]);
+    fixture.detectChanges();
+    await new Promise(requestAnimationFrame);
+
+    expect(pixel(0, 3)).not.toEqual(rowBefore);
+    expect(pixel(3, 0)).not.toEqual(colBefore);
+    expect(pixel(3, 3)).toEqual(unselected);
 
     // Scan the box's lower edge for the selection ink, rather than assuming
     // where the 2px stroke lands relative to the path.
@@ -844,7 +1096,6 @@ describe("PaeMatrixComponent", () => {
     fixture.detectChanges();
 
     expect(component.size()).toBe(0);
-    expect(component.overallStats()).toBeNull();
     expect(component.surfaceLabel()).toBe("Predicted aligned error matrix");
     expect(component.valueAt(0, 0)).toBeNull();
 
@@ -916,6 +1167,7 @@ describe("PaeMatrixComponent", () => {
       values: new Float32Array(size * size),
       min: 0,
       max: 0,
+      mean: 0,
     });
 
     function labels(residues: ResidueRef[]): string[] {

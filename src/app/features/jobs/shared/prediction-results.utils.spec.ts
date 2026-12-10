@@ -410,6 +410,12 @@ describe("parseChainPairScores", () => {
     expect(parseChainPairScores("\t0\r\n")).toEqual([]);
   });
 
+  it("keeps a reported zero and skips blank or absent scores for the top model", () => {
+    expect(
+      parseChainPairScores("\t1\t0\nA:B\t0.42\t\nB:A\t0.20\nA:A\t0.90\t0")
+    ).toEqual([{ pair: "A:A", value: 0 }]);
+  });
+
   it("reads the top-ranked model from a multi-model file", () => {
     const colabfold =
       "\t1\t2\t3\t4\t5\r\nA:B\t0.8803\t0.8780\t0.8761\t0.8752\t0.8688\r\n";
@@ -573,6 +579,7 @@ describe("parsePaeMatrix", () => {
     expect(Array.from(matrix.values)).toEqual([0, 1.5, 2.5, 0]);
     expect(matrix.min).toBe(0);
     expect(matrix.max).toBe(2.5);
+    expect(matrix.mean).toBe(1);
   });
 
   it("parses CRLF line endings", () => {
@@ -617,6 +624,7 @@ describe("parsePaeMatrix", () => {
 
     expect(matrix.size).toBe(2);
     expect(Array.from(matrix.values)).toEqual([0, 4, 4, 0]);
+    expect(matrix.mean).toBe(2);
   });
 
   it("accepts comma separated values", () => {

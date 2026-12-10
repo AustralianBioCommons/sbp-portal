@@ -1,6 +1,8 @@
 import { TestBed } from "@angular/core/testing";
 import { Vec3 } from "molstar/lib/mol-math/linear-algebra";
+import { Color } from "molstar/lib/mol-util/color";
 import type { PluginUIContext } from "molstar/lib/mol-plugin-ui/context";
+import type { StructureComponentManager } from "molstar/lib/mol-plugin-state/manager/structure/component";
 
 import {
   MolstarViewerComponent,
@@ -23,6 +25,30 @@ const statics = () => MolstarViewerComponent as unknown as MolstarViewerStatics;
 /** A polymer chain: one entry per residue, no atoms. */
 const polymer = (...seqs: number[]) =>
   new Map(seqs.map((seq) => [seq, { polymer: true, atoms: [] }]));
+
+describe("MolstarViewerComponent structure loading", () => {
+  it("names the project link when Mol* replaces it in the viewport", async () => {
+    const fixture = TestBed.createComponent(MolstarViewerComponent);
+    fixture.detectChanges();
+    const viewport = document.createElement("div");
+    viewport.className = "msp-viewport";
+    document
+      .getElementById(fixture.componentInstance.containerId)!
+      .append(viewport);
+    const logo = document.createElement("a");
+    logo.className = "msp-logo";
+    viewport.append(logo);
+    (
+      fixture.componentInstance as unknown as { labelViewportLogo(): void }
+    ).labelViewportLogo();
+    expect(logo.getAttribute("aria-label")).toBe("Mol* project");
+    const replacement = logo.cloneNode() as HTMLAnchorElement;
+    replacement.removeAttribute("aria-label");
+    logo.replaceWith(replacement);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(replacement.getAttribute("aria-label")).toBe("Mol* project");
+  });
+});
 
 describe("MolstarViewerComponent coloring", () => {
   it("finishes an active repaint before clearing and skips obsolete queued requests", async () => {
@@ -109,8 +135,34 @@ describe("MolstarViewerComponent coloring", () => {
     component.status.set("loaded");
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(updateTheme).toHaveBeenCalledOnceWith(components, {
-      color: "chain-id",
+    expect(updateTheme).toHaveBeenCalledOnceWith(
+      components,
+      jasmine.any(Function)
+    );
+    const themeFor = updateTheme.calls.mostRecent().args[1] as (
+      component: unknown,
+      representation: {
+        cell: { transform: { params: { type: { name: string } } } };
+      }
+    ) => StructureComponentManager.UpdateThemeParams<
+      "chain-id" | "element-symbol",
+      never
+    >;
+    const theme = (name: string) =>
+      themeFor({}, { cell: { transform: { params: { type: { name } } } } });
+    const cartoon = theme("cartoon");
+    const params = cartoon.colorParams;
+    const palette = params && "palette" in params ? params.palette : undefined;
+    expect(cartoon.color).toBe("chain-id");
+    expect(
+      palette?.name === "colors" ? palette.params.list.colors[0] : undefined
+    ).toEqual(Color(0x44af8f));
+    expect(theme("ball-and-stick")).toEqual({
+      color: "element-symbol",
+      colorParams: jasmine.objectContaining({
+        lightness: 0,
+        carbonColor: { name: "chain-id", params },
+      }),
     });
     expect(reselect).not.toHaveBeenCalled();
 
