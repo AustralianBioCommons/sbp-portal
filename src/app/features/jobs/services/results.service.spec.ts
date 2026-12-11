@@ -45,28 +45,18 @@ describe("ResultsService", () => {
     );
   });
 
-  it("should build the encoded download-all URL", () => {
-    expect(service.getDownloadAllUrl("job/1")).toBe(
-      `${environment.apiBaseUrl}/api/results/job%2F1/download-all`
-    );
-  });
-
-  it("should download all files as a blob response", () => {
-    service.downloadAll("job/1").subscribe((response) => {
-      expect(response.body?.type).toBe("application/zip");
-      expect(response.headers.get("content-disposition")).toBe(
-        'attachment; filename="results.zip"'
-      );
+  it("should request the presigned archive URL for the encoded run ID", () => {
+    const url = "https://s3.example.test/results.zip?signature=abc%2Fdef";
+    service.getDownloadAllLink("job/1").subscribe((response) => {
+      expect(response.url).toBe(url);
     });
 
     const request = httpMock.expectOne(
       `${environment.apiBaseUrl}/api/results/job%2F1/download-all`
     );
     expect(request.request.method).toBe("GET");
-    expect(request.request.responseType).toBe("blob");
-    request.flush(new Blob(["zip"], { type: "application/zip" }), {
-      headers: { "content-disposition": 'attachment; filename="results.zip"' },
-    });
+    expect(request.request.responseType).toBe("json");
+    request.flush({ url });
   });
 
   it("should fetch setting params", () => {
