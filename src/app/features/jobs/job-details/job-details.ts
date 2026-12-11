@@ -37,7 +37,10 @@ import { SinglePredictionReportComponent } from "../components/single-prediction
 import { JobResultsReportComponent } from "../components/job-results-report/job-results-report.component";
 import { WorkflowPapersComponent } from "../../workflows/components/workflow-papers/workflow-papers.component";
 import { ResultFileRef } from "../shared/prediction-results.utils";
-import { startBrowserDownload } from "../shared/download.utils";
+import {
+  startBrowserDownload,
+  startBrowserDownloadFromUrl,
+} from "../shared/download.utils";
 import { statusTagClass, type JobStatusUi } from "../shared/job-status.utils";
 import { formatToolName } from "../shared/job-tool.utils";
 import { getMaxScoreHint } from "../shared/job-score.utils";
@@ -469,25 +472,16 @@ export default class JobDetailsComponent implements OnInit {
 
     this.downloadingAllFiles.set(true);
     this.resultsService
-      .downloadAll(job.id)
+      .getDownloadAllLink(job.id)
       .pipe(
         catchError((err) => {
           console.error("Error downloading all files:", err);
           return EMPTY;
         }),
+        takeUntilDestroyed(this.destroyRef),
         finalize(() => this.downloadingAllFiles.set(false))
       )
-      .subscribe((response) => {
-        if (!response.body) {
-          return;
-        }
-
-        const filename =
-          this.getDownloadFilename(
-            response.headers.get("content-disposition")
-          ) ?? `${job.jobName}_results.zip`;
-        startBrowserDownload(response.body, filename);
-      });
+      .subscribe(({ url }) => startBrowserDownloadFromUrl(url));
   }
 
   downloadCategoryZip(category: string): void {

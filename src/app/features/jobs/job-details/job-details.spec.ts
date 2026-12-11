@@ -193,7 +193,7 @@ describe("JobDetailsComponent", () => {
     resultsService = jasmine.createSpyObj<ResultsService>("ResultsService", [
       "getJobReport",
       "getJobDownloads",
-      "downloadAll",
+      "getDownloadAllLink",
       "downloadCategory",
       "getJobSettingParams",
       "getJobLogs",
@@ -248,16 +248,6 @@ describe("JobDetailsComponent", () => {
     );
     resultsService.getJobDownloads.and.returnValue(
       of({ runId: mockJob.id, downloads: [] })
-    );
-    resultsService.downloadAll.and.returnValue(
-      of(
-        new HttpResponse({
-          body: new Blob(["zip"], { type: "application/zip" }),
-          headers: new HttpHeaders({
-            "content-disposition": 'attachment; filename="results.zip"',
-          }),
-        })
-      )
     );
     resultsService.downloadCategory.and.returnValue(
       of(
@@ -638,7 +628,10 @@ describe("JobDetailsComponent", () => {
     ).toBeNull();
   });
 
-  it("should download all files through the results service", () => {
+  it("should start a native download from the presigned archive URL", () => {
+    const url = "https://s3.example.test/results.zip?signature=abc%2Fdef";
+    const downloadLink = new Subject<{ url: string }>();
+    resultsService.getDownloadAllLink.and.returnValue(downloadLink);
     resultsService.getJobDownloads.and.returnValue(
       of({
         runId: mockJob.id,
@@ -652,49 +645,24 @@ describe("JobDetailsComponent", () => {
         ],
       })
     );
-    const createObjectUrlSpy = spyOn(URL, "createObjectURL").and.returnValue(
-      "blob:results"
-    );
-    const revokeObjectUrlSpy = spyOn(URL, "revokeObjectURL");
+    const createObjectUrlSpy = spyOn(URL, "createObjectURL");
     const clickSpy = spyOn(HTMLAnchorElement.prototype, "click");
     render();
 
     component.downloadAllFiles();
 
-    expect(resultsService.downloadAll).toHaveBeenCalledWith(mockJob.id);
-    expect(createObjectUrlSpy).toHaveBeenCalledWith(jasmine.any(Blob));
-    expect(clickSpy).toHaveBeenCalled();
-    expect(
-      (clickSpy.calls.mostRecent().object as HTMLAnchorElement).download
-    ).toBe("results.zip");
-    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:results");
-    expect(component.downloadingAllFiles()).toBeFalse();
-  });
+    expect(resultsService.getDownloadAllLink).toHaveBeenCalledWith(mockJob.id);
+    expect(component.downloadingAllFiles()).toBeTrue();
+    expect(clickSpy).not.toHaveBeenCalled();
 
-  it("should name the download all archive after the job when the filename header is unavailable", () => {
-    resultsService.downloadAll.and.returnValue(
-      of(new HttpResponse({ body: new Blob(["zip"]) }))
-    );
-    spyOn(URL, "createObjectURL").and.returnValue("blob:results");
-    spyOn(URL, "revokeObjectURL");
-    const clickSpy = spyOn(HTMLAnchorElement.prototype, "click");
-    render();
-    component.filesItems.set([
-      {
-        label: "Results CSV",
-        key: "results_csv",
-        url: "https://cdn.test/results.csv",
-        category: "stat_csv",
-      },
-    ]);
+    downloadLink.next({ url });
+    downloadLink.complete();
 
-    component.downloadAllFiles();
-
-    expect(resultsService.downloadAll).toHaveBeenCalledWith(mockJob.id);
-    expect(clickSpy).toHaveBeenCalled();
-    expect(
-      (clickSpy.calls.mostRecent().object as HTMLAnchorElement).download
-    ).toBe("Example job_results.zip");
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    const link = clickSpy.calls.mostRecent().object as HTMLAnchorElement;
+    expect(link.href).toBe(url);
+    expect(link.hasAttribute("download")).toBeFalse();
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
     expect(component.downloadingAllFiles()).toBeFalse();
   });
 
