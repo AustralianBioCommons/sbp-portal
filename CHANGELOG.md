@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.0](https://github.com/AustralianBioCommons/sbp-portal/compare/v1.2.0...v1.3.0) (2026-12-14)
+
+
+### Features
+
+* add chainwise confidence plots to single-prediction reports ([84c4a99](https://github.com/AustralianBioCommons/sbp-portal/commit/84c4a992ad7036c890156f237f16647024f0d34e))
+* add chainwise confidence plots to single-prediction reports (SBP-759) ([9e96dec](https://github.com/AustralianBioCommons/sbp-portal/commit/9e96dec24c414811956336653947deff45e6a31d))
+
+
+### Bug Fixes
+
+* disable download all button until zip is ready ([903ef26](https://github.com/AustralianBioCommons/sbp-portal/commit/903ef26bb13213d7f7d75cd5693828e0b99ac605))
+* disable download all until zip is ready ([e9f339e](https://github.com/AustralianBioCommons/sbp-portal/commit/e9f339eb882e01c8fae32e17bfa75843a9a9b8a8))
+* disable PDB/PAE downloads for now ([ae00c9a](https://github.com/AustralianBioCommons/sbp-portal/commit/ae00c9a1580e4076a19787f5af517ae74f5b7404))
+* rework download all to use S3 download URL ([57f1366](https://github.com/AustralianBioCommons/sbp-portal/commit/57f13665a96a37a0188a3e3c42bb586dba163f4b))
+* update download all button to use new S3 download (BPB-45) ([8a758df](https://github.com/AustralianBioCommons/sbp-portal/commit/8a758df92b8c770e17a182889e941e66ee865749))
+
 ## [1.2.0](https://github.com/AustralianBioCommons/sbp-portal/compare/v1.1.1...v1.2.0) (2026-12-07)
 
 
