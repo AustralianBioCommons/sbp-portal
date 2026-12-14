@@ -254,7 +254,7 @@ describe("JobDetailsComponent", () => {
         new HttpResponse({
           body: new Blob(["zip"], { type: "application/zip" }),
           headers: new HttpHeaders({
-            "content-disposition": 'attachment; filename="pdb.zip"',
+            "content-disposition": 'attachment; filename="alignment.zip"',
           }),
         })
       )
@@ -586,6 +586,7 @@ describe("JobDetailsComponent", () => {
     resultsService.getJobDownloads.and.returnValue(
       of({
         runId: mockJob.id,
+        downloadAllStatus: "ready",
         downloads: [
           {
             label: "Results CSV",
@@ -616,6 +617,7 @@ describe("JobDetailsComponent", () => {
 
     expect(downloadLink).toBeNull();
     expect(downloadButton.disabled).toBeFalse();
+    expect(downloadButton.textContent).toContain("Download all files");
 
     const downloadAllFilesSpy = spyOn(component, "downloadAllFiles");
     downloadButton.click();
@@ -628,6 +630,41 @@ describe("JobDetailsComponent", () => {
     ).toBeNull();
   });
 
+  for (const downloadAllStatus of ["pending", "building"] as const) {
+    it(`should disable download all files while the archive is ${downloadAllStatus}`, () => {
+      resultsService.getJobDownloads.and.returnValue(
+        of({
+          runId: mockJob.id,
+          downloadAllStatus,
+          downloads: [
+            {
+              label: "Results CSV",
+              key: "results_csv",
+              url: "https://cdn.test/results.csv",
+              category: "stat_csv",
+            },
+          ],
+        })
+      );
+      render();
+      component.setActiveTab("files");
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const downloadButton = host.querySelector<HTMLButtonElement>(
+        'app-button[data-testid="download-all-files"] button'
+      )!;
+      expect(downloadButton.disabled).toBeTrue();
+      expect(downloadButton.textContent).toContain("Downloads: Preparing");
+      expect(
+        host.querySelector('a[href="https://cdn.test/results.csv"]')
+      ).not.toBeNull();
+
+      component.downloadAllFiles();
+      expect(resultsService.getDownloadAllLink).not.toHaveBeenCalled();
+    });
+  }
+
   it("should start a native download from the presigned archive URL", () => {
     const url = "https://s3.example.test/results.zip?signature=abc%2Fdef";
     const downloadLink = new Subject<{ url: string }>();
@@ -635,6 +672,7 @@ describe("JobDetailsComponent", () => {
     resultsService.getJobDownloads.and.returnValue(
       of({
         runId: mockJob.id,
+        zipCategories: ["pdb"],
         downloads: [
           {
             label: "Results CSV",
@@ -648,11 +686,19 @@ describe("JobDetailsComponent", () => {
     const createObjectUrlSpy = spyOn(URL, "createObjectURL");
     const clickSpy = spyOn(HTMLAnchorElement.prototype, "click");
     render();
+    component.setActiveTab("files");
+    fixture.detectChanges();
 
-    component.downloadAllFiles();
+    const host = fixture.nativeElement as HTMLElement;
+    const downloadButton = host.querySelector<HTMLButtonElement>(
+      'app-button[data-testid="download-all-files"] button'
+    )!;
+    downloadButton.click();
+    fixture.detectChanges();
 
     expect(resultsService.getDownloadAllLink).toHaveBeenCalledWith(mockJob.id);
     expect(component.downloadingAllFiles()).toBeTrue();
+    expect(downloadButton.disabled).toBeTrue();
     expect(clickSpy).not.toHaveBeenCalled();
 
     downloadLink.next({ url });
@@ -2040,7 +2086,7 @@ describe("JobDetailsComponent", () => {
   // --- Downloading hidden categories (bindcraft structures, WISPS
   // structures/PAE) as a zip ---------------------------------------------
 
-  it("offers a zip download for a hidden category on a de novo design (bindcraft) run", () => {
+  it("shows a disabled PDB bundle button on a de novo design (bindcraft) run", () => {
     resultsService.getJobDownloads.and.returnValue(
       of({
         runId: deNovoDesignJob.id,
@@ -2067,10 +2113,10 @@ describe("JobDetailsComponent", () => {
     ) as HTMLButtonElement;
     expect(downloadButton).not.toBeNull();
     expect(downloadButton.textContent).toContain("PDB files");
-    expect(downloadButton.disabled).toBeFalse();
+    expect(downloadButton.disabled).toBeTrue();
   });
 
-  it("offers a zip download per hidden category for an interaction screening (boltz) run", () => {
+  it("disables PDB and PAE bundles on an interaction screening (boltz) run", () => {
     // mockJob is workflow "Interaction Screening" / tool "Boltz".
     resultsService.getJobDownloads.and.returnValue(
       of({
@@ -2095,14 +2141,18 @@ describe("JobDetailsComponent", () => {
 
     expect(
       fixture.nativeElement.querySelector(
-        'button[data-testid="download-category-pdb"]'
+        'button[data-testid="download-category-pdb"]:disabled'
       )
     ).not.toBeNull();
     expect(
       fixture.nativeElement.querySelector(
-        'button[data-testid="download-category-pae"]'
+        'button[data-testid="download-category-pae"]:disabled'
       )
     ).not.toBeNull();
+
+    component.downloadCategoryZip("pdb");
+    component.downloadCategoryZip("pae");
+    expect(resultsService.downloadCategory).not.toHaveBeenCalled();
   });
 
   it("offers a zip download for a hidden category on a bulk prediction (colabfold) run", () => {
@@ -2173,32 +2223,32 @@ describe("JobDetailsComponent", () => {
             category: "report",
           },
         ],
-        zipCategories: ["pdb"],
+        zipCategories: ["alignment"],
       })
     );
     const createObjectUrlSpy = spyOn(URL, "createObjectURL").and.returnValue(
-      "blob:pdb-structures"
+      "blob:alignments"
     );
     const revokeObjectUrlSpy = spyOn(URL, "revokeObjectURL");
     const clickSpy = spyOn(HTMLAnchorElement.prototype, "click");
     renderDeNovoDesign();
 
-    component.downloadCategoryZip("pdb");
+    component.downloadCategoryZip("alignment");
 
     expect(resultsService.downloadCategory).toHaveBeenCalledWith(
       deNovoDesignJob.id,
-      "pdb"
+      "alignment"
     );
     expect(createObjectUrlSpy).toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalled();
-    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:pdb-structures");
+    expect(revokeObjectUrlSpy).toHaveBeenCalledWith("blob:alignments");
     expect(component.downloadingCategory()).toBeNull();
   });
 
   it("does not download a category zip when it is not offered", () => {
     renderSinglePrediction();
 
-    component.downloadCategoryZip("pdb");
+    component.downloadCategoryZip("alignment");
 
     expect(resultsService.downloadCategory).not.toHaveBeenCalled();
   });
