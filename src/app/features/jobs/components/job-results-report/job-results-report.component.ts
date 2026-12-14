@@ -33,12 +33,12 @@ import {
   heroLifebuoy,
   heroXMark,
 } from "@ng-icons/heroicons/outline";
+import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
 import {
   BINDER_COLOR,
-  MolstarViewerComponent,
-  StructureSource,
   TARGET_COLOR,
-} from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+  type StructureSource,
+} from "../../../workflows/components/molstar-viewer/structure-viewer.model";
 import { JobResultsTableComponent } from "../job-results-table/job-results-table.component";
 import { PlddtLegendComponent } from "../plddt-legend/plddt-legend.component";
 import { LoadingComponent } from "../../../../components/loading/loading.component";

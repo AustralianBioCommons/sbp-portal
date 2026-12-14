@@ -25,6 +25,7 @@ export interface ResultSettingParamsResponse {
 export interface ResultDownloadsResponse {
   runId: string;
   downloads: ResultDownloadItem[];
+  downloadAllStatus?: "pending" | "building" | "ready" | "failed";
   /** Categories bundled as a zip - fetch via `downloadCategory`. */
   zipCategories?: string[];
 }
@@ -81,15 +82,10 @@ export class ResultsService {
     );
   }
 
-  getDownloadAllUrl(runId: string): string {
-    return `${this.resultsUrl}/${encodeURIComponent(runId)}/download-all`;
-  }
-
-  downloadAll(runId: string): Observable<HttpResponse<Blob>> {
-    return this.http.get(this.getDownloadAllUrl(runId), {
-      observe: "response",
-      responseType: "blob",
-    });
+  getDownloadAllLink(runId: string): Observable<{ url: string }> {
+    return this.http.get<{ url: string }>(
+      `${this.resultsUrl}/${encodeURIComponent(runId)}/download-all`
+    );
   }
 
   getDownloadCategoryUrl(runId: string, category: string): string {

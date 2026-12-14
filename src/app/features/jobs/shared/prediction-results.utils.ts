@@ -21,6 +21,7 @@ export interface PaeMatrix {
   values: Float32Array;
   min: number;
   max: number;
+  mean: number;
 }
 
 /**
@@ -259,7 +260,9 @@ export function parseChainPairScores(text: string): ChainPairScore[] {
     const pair = cells[0];
     if (!pair || !pair.includes(":")) continue;
 
-    const value = Number(cells[valueColumn] ?? cells[cells.length - 1]);
+    const score = cells[valueColumn];
+    if (!score) continue;
+    const value = Number(score);
     if (!Number.isFinite(value)) continue;
     scores.push({ pair, value });
   }
@@ -500,6 +503,7 @@ export function parsePaeMatrix(text: string): PaeMatrix {
   const values = new Float32Array(size * size);
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
+  let total = 0;
 
   let cursor = dataStart;
   const length = text.length;
@@ -547,9 +551,11 @@ export function parsePaeMatrix(text: string): PaeMatrix {
           `Row ${row + 1} of the PAE matrix has more than ${size} values.`
         );
       }
-      values[row * size + col] = value;
-      if (value < min) min = value;
-      if (value > max) max = value;
+      const cell = Math.fround(value);
+      values[row * size + col] = cell;
+      total += cell;
+      if (cell < min) min = cell;
+      if (cell > max) max = cell;
     } else if (value !== indexBase + row) {
       throw new Error(
         `The PAE matrix index column does not match its row numbering at row ${
@@ -574,7 +580,7 @@ export function parsePaeMatrix(text: string): PaeMatrix {
     throw new Error(`The PAE matrix has ${row} rows, expected ${size}.`);
   }
 
-  return { size, values, min, max };
+  return { size, values, min, max, mean: total / values.length };
 }
 
 const NEWLINE = 10;

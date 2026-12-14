@@ -1,7 +1,12 @@
 <div class="space-y-2">
-  <h3 class="text-sm font-semibold text-gray-900">Chainwise {{ metric() }}</h3>
+  <h2 class="text-sm font-semibold text-gray-900">Chainwise {{ metric() }}</h2>
 
-  <div class="max-h-84 overflow-auto rounded-lg border">
+  <div
+    class="max-h-84 overflow-auto rounded-lg border focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-700"
+    role="region"
+    [attr.aria-label]="'Chainwise ' + metric() + ' scores'"
+    tabindex="0"
+  >
     <table class="w-full text-xs">
       <caption class="sr-only">
         {{
@@ -9,7 +14,7 @@
         }}
         for each pair of chains, read as row chain against column chain. The
         diagonal is empty since a chain has no interface with itself, and a
-        blank elsewhere means the results do not report that direction.
+        blank elsewhere means the results do not report a score for that cell.
       </caption>
       <thead>
         <tr>

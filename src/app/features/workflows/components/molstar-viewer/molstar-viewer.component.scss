@@ -19,3 +19,8 @@ app-molstar-viewer .msp-drag-drop-overlay {
 app-molstar-viewer .msp-layout-standard {
   border: none !important;
 }
+
+app-molstar-viewer .msp-no-webgl a {
+  color: #075985;
+  text-decoration: underline;
+}

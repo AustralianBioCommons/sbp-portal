@@ -12,10 +12,8 @@ import { Subject, of, throwError } from "rxjs";
 import { JobResultsReportComponent } from "./job-results-report.component";
 import { JobResultsTableComponent } from "../job-results-table/job-results-table.component";
 import { ResultsService } from "../../services/results.service";
-import {
-  MolstarViewerComponent,
-  StructureSource,
-} from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import type { StructureSource } from "../../../workflows/components/molstar-viewer/structure-viewer.model";
 import { ResultFileRef } from "../../shared/prediction-results.utils";
 
 /** Stands in for the real viewer so tests never boot a WebGL context. */

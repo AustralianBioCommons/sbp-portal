@@ -37,7 +37,10 @@ import { SinglePredictionReportComponent } from "../components/single-prediction
 import { JobResultsReportComponent } from "../components/job-results-report/job-results-report.component";
 import { WorkflowPapersComponent } from "../../workflows/components/workflow-papers/workflow-papers.component";
 import { ResultFileRef } from "../shared/prediction-results.utils";
-import { startBrowserDownload } from "../shared/download.utils";
+import {
+  startBrowserDownload,
+  startBrowserDownloadFromUrl,
+} from "../shared/download.utils";
 import { statusTagClass, type JobStatusUi } from "../shared/job-status.utils";
 import { formatToolName } from "../shared/job-tool.utils";
 import { getMaxScoreHint } from "../shared/job-score.utils";
@@ -48,6 +51,7 @@ import {
 import { JobListItem, JobsService } from "../services/jobs.service";
 import { HealthService } from "../services/health.service";
 import {
+  ResultDownloadsResponse,
   ResultLogsResponse,
   ResultSettingParamsResponse,
   ResultsService,
@@ -232,6 +236,8 @@ export default class JobDetailsComponent implements OnInit {
   filesItems = signal<ResultFileRef[]>([]);
   filesLoading = signal(false);
   filesError = signal<string | null>(null);
+  private readonly downloadAllStatus =
+    signal<ResultDownloadsResponse["downloadAllStatus"]>(undefined);
   settingsItems = signal<JobSettingItem[]>([]);
   settingsLoading = signal(false);
   settingsError = signal<string | null>(null);
@@ -247,6 +253,10 @@ export default class JobDetailsComponent implements OnInit {
   logsLoading = signal(false);
   logsError = signal<string | null>(null);
   downloadingAllFiles = signal(false);
+  readonly preparingDownloadAll = computed(() => {
+    const status = this.downloadAllStatus();
+    return status === "pending" || status === "building";
+  });
   isTerminalJob = computed(() => {
     const status = this.job()?.status;
     return isTerminalJobStatus(status);
@@ -256,6 +266,7 @@ export default class JobDetailsComponent implements OnInit {
       this.isTerminalJob() &&
       !this.filesLoading() &&
       !this.filesError() &&
+      !this.preparingDownloadAll() &&
       this.filesItems().length > 0
   );
 
@@ -282,7 +293,10 @@ export default class JobDetailsComponent implements OnInit {
   downloadingCategory = signal<string | null>(null);
 
   canDownloadCategory(category: string): boolean {
+    // Temporarily disable the PDB and PAE category archives while downloads are unreliable.
     return (
+      category !== "pdb" &&
+      category !== "pae" &&
       this.isTerminalJob() &&
       this.zipCategories().includes(category) &&
       !this.filesLoading() &&
@@ -346,13 +360,14 @@ export default class JobDetailsComponent implements OnInit {
       (navState?.["jobsListQueryParams"] as Params | undefined) ?? {};
 
     // Reset and reload the results whenever the selected job changes.
-    effect(() => {
+    effect((onCleanup) => {
       this.job();
       this.activeTab.set(this.getDefaultTab());
       this.reportFallback.set(false);
       if (this.hasInteractiveReport()) this.resetReportState();
       else this.loadReport();
-      this.loadDownloads();
+      const downloadsRequest = this.loadDownloads();
+      onCleanup(() => downloadsRequest?.unsubscribe());
       this.loadSettings();
       this.resetLogsState();
     });
@@ -469,25 +484,16 @@ export default class JobDetailsComponent implements OnInit {
 
     this.downloadingAllFiles.set(true);
     this.resultsService
-      .downloadAll(job.id)
+      .getDownloadAllLink(job.id)
       .pipe(
         catchError((err) => {
           console.error("Error downloading all files:", err);
           return EMPTY;
         }),
+        takeUntilDestroyed(this.destroyRef),
         finalize(() => this.downloadingAllFiles.set(false))
       )
-      .subscribe((response) => {
-        if (!response.body) {
-          return;
-        }
-
-        const filename =
-          this.getDownloadFilename(
-            response.headers.get("content-disposition")
-          ) ?? `${job.jobName}_results.zip`;
-        startBrowserDownload(response.body, filename);
-      });
+      .subscribe(({ url }) => startBrowserDownloadFromUrl(url));
   }
 
   downloadCategoryZip(category: string): void {
@@ -801,8 +807,9 @@ export default class JobDetailsComponent implements OnInit {
     });
   }
 
-  private loadDownloads(): void {
+  private loadDownloads(): Subscription | undefined {
     const job = this.job();
+    this.downloadAllStatus.set(undefined);
     if (!job) {
       this.filesItems.set([]);
       this.filesError.set(null);
@@ -813,7 +820,7 @@ export default class JobDetailsComponent implements OnInit {
 
     this.filesLoading.set(true);
     this.filesError.set(null);
-    this.resultsService
+    return this.resultsService
       .getJobDownloads(job.id)
       .pipe(
         catchError((err) => {
@@ -826,6 +833,7 @@ export default class JobDetailsComponent implements OnInit {
         })
       )
       .subscribe((response) => {
+        this.downloadAllStatus.set(response.downloadAllStatus);
         this.filesItems.set(
           response.downloads.map((download) => ({
             label: download.label,

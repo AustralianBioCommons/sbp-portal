@@ -4,16 +4,20 @@ import {
   output,
   ChangeDetectionStrategy,
 } from "@angular/core";
-import { ComponentFixture, TestBed } from "@angular/core/testing";
+import {
+  ComponentFixture,
+  DeferBlockBehavior,
+  DeferBlockState,
+  TestBed,
+} from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { Subject, of, throwError } from "rxjs";
 
 import { SinglePredictionReportComponent } from "./single-prediction-report.component";
+import { PaeMatrixComponent } from "../pae-matrix/pae-matrix.component";
 import { ResultsService } from "../../services/results.service";
-import {
-  MolstarViewerComponent,
-  StructureSource,
-} from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
+import type { StructureSource } from "../../../workflows/components/molstar-viewer/structure-viewer.model";
 import {
   ResidueRef,
   ResultFileRef,
@@ -27,6 +31,7 @@ import {
 })
 class MolstarViewerStubComponent {
   structureSource = input<StructureSource | null>(null);
+  sourceLoading = input(false);
   enableUpload = input(true);
   roundBottomRight = input(false);
   selectionRequest = input<{ tokens: string } | null>(null);
@@ -39,6 +44,7 @@ class MolstarViewerStubComponent {
   isolateSelection = input(false);
   hint = input("");
   residueIndexDetected = output<ResidueRef[]>();
+  chainColorsDetected = output<ReadonlyMap<string, string>>();
   loadError = output<string>();
   resetCamera(): void {
     /* the real viewer moves the camera; nothing to do without one */
@@ -119,6 +125,14 @@ const chainIptmFile: ResultFileRef = {
   category: "stats_csv",
 };
 
+const CHAIN_PTM_KEY = "run-1/boltz/sample/sample_chainwise_ptm.tsv";
+const chainPtmFile: ResultFileRef = {
+  label: "sample_chainwise_ptm.tsv",
+  key: CHAIN_PTM_KEY,
+  url: "https://s3.test/sample_chainwise_ptm.tsv?sig=1",
+  category: "stats_csv",
+};
+
 const MSA_TSV = "1\t2\t3\n1\t21\t3\n";
 const IPSAE_TSV = "\t0\r\nA:B\t0.2000\r\nA:C\t0.8000\r\n";
 const CHAIN_IPTM_TSV = "\t0\r\nA:B\t0.6000\r\n";
@@ -139,6 +153,17 @@ describe("SinglePredictionReportComponent", () => {
     fixture.detectChanges();
   };
 
+  const renderViewer = async () => {
+    const [block] = await fixture.getDeferBlocks();
+    await block.render(DeferBlockState.Complete);
+  };
+
+  const revealMsa = async () => {
+    const [, chart] = await fixture.getDeferBlocks();
+    await chart.render(DeferBlockState.Complete);
+    fixture.detectChanges();
+  };
+
   beforeEach(async () => {
     resultsService = jasmine.createSpyObj("ResultsService", [
       "getResultFileText",
@@ -150,10 +175,12 @@ describe("SinglePredictionReportComponent", () => {
       if (key === MSA_KEY) return of(MSA_TSV);
       if (key === IPSAE_KEY) return of(IPSAE_TSV);
       if (key === CHAIN_IPTM_KEY) return of(CHAIN_IPTM_TSV);
+      if (key === CHAIN_PTM_KEY) return of("\t0\nA:A\t0.91\n");
       return of(STRUCTURE_TEXT);
     });
 
     await TestBed.configureTestingModule({
+      deferBlockBehavior: DeferBlockBehavior.Manual,
       imports: [SinglePredictionReportComponent],
       providers: [{ provide: ResultsService, useValue: resultsService }],
     })
@@ -195,12 +222,15 @@ describe("SinglePredictionReportComponent", () => {
       format: "mmcif",
       label: "sample.cif",
     });
-    expect(component.loading()).toBeFalse();
+    expect(fixture.nativeElement.textContent).not.toContain("Loading results");
   });
 
-  it("switches structure coloring without replacing the viewer or its selection", () => {
+  it("switches legends without moving the viewer or resetting its selection", async () => {
     render();
+    await renderViewer();
     const element: HTMLElement = fixture.nativeElement;
+    element.style.display = "block";
+    element.style.width = "320px";
     const viewer = fixture.debugElement.query(
       By.directive(MolstarViewerStubComponent)
     ).componentInstance as MolstarViewerStubComponent;
@@ -210,19 +240,29 @@ describe("SinglePredictionReportComponent", () => {
     const chain = element.querySelector<HTMLInputElement>(
       'input[value="chain-id"]'
     )!;
-    const legend = element.querySelector("app-plddt-legend")!;
     const source = viewer.structureSource();
     const requestCount = resultsService.getResultFileText.calls.count();
+    const colors = new Map(
+      [..."ABCDEFGHIJKLMNOPQRST"].map((id) => [id, "#123456"])
+    );
+    viewer.chainColorsDetected.emit(colors);
     component.onResidueIndexDetected(residues);
     component.onMatrixSelectionChange([0, 1]);
     fixture.detectChanges();
     const selection = viewer.selectionRequest();
+    const plddtLegend = element.querySelector("app-plddt-legend")!;
+    const chainLegend = element.querySelector(
+      '[aria-label="Chain color legend"]'
+    )!;
+    const viewerElement = element.querySelector("app-molstar-viewer")!;
+    const viewerBounds = viewerElement.getBoundingClientRect();
 
     expect(viewer.colorTheme()).toBe("plddt");
     expect(plddt.checked).toBeTrue();
     expect(chain.checked).toBeFalse();
-    expect(legend.classList.contains("invisible")).toBeFalse();
-    expect(legend.getAttribute("aria-hidden")).toBe("false");
+    expect(plddtLegend.getAttribute("aria-hidden")).toBe("false");
+    expect(chainLegend.getAttribute("aria-hidden")).toBe("true");
+    expect(viewerBounds.height).toBeGreaterThan(0);
 
     chain.click();
     fixture.detectChanges();
@@ -230,9 +270,13 @@ describe("SinglePredictionReportComponent", () => {
     expect(viewer.colorTheme()).toBe("chain-id");
     expect(plddt.checked).toBeFalse();
     expect(chain.checked).toBeTrue();
-    expect(element.querySelector("app-plddt-legend")).toBe(legend);
-    expect(legend.classList.contains("invisible")).toBeTrue();
-    expect(legend.getAttribute("aria-hidden")).toBe("true");
+    expect(plddtLegend.getAttribute("aria-hidden")).toBe("true");
+    expect(chainLegend.getAttribute("aria-hidden")).toBe("false");
+    expect(chainLegend.textContent).toContain("Chain A");
+    expect(chainLegend.querySelector("span")?.style.backgroundColor).toBe(
+      "rgb(18, 52, 86)"
+    );
+    expect(viewerElement.getBoundingClientRect().top).toBe(viewerBounds.top);
     expect(component.selectedIndices()).toEqual([0, 1]);
     expect(viewer.selectionRequest()).toBe(selection);
     expect(viewer.structureSource()).toBe(source);
@@ -248,8 +292,9 @@ describe("SinglePredictionReportComponent", () => {
     expect(viewer.colorTheme()).toBe("plddt");
     expect(plddt.checked).toBeTrue();
     expect(chain.checked).toBeFalse();
-    expect(legend.classList.contains("invisible")).toBeFalse();
-    expect(legend.getAttribute("aria-hidden")).toBe("false");
+    expect(plddtLegend.getAttribute("aria-hidden")).toBe("false");
+    expect(chainLegend.getAttribute("aria-hidden")).toBe("true");
+    expect(viewerElement.getBoundingClientRect().top).toBe(viewerBounds.top);
   });
 
   it("parses the fetched PAE matrix", () => {
@@ -269,7 +314,7 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.structureError()).toBe(
       "Failed to load the structure file."
     );
-    expect(component.loading()).toBeFalse();
+    expect(fixture.nativeElement.textContent).not.toContain("Loading results");
   });
 
   it("reports a failed PAE request", () => {
@@ -310,12 +355,13 @@ describe("SinglePredictionReportComponent", () => {
 
   it("renders the structure for a run that published no PAE", () => {
     const unavailable = jasmine.createSpy("unavailable");
-    render([files[0]]);
+    render([files[0], chainIptmFile]);
     component.unavailable.subscribe(unavailable);
 
     expect(component.missingStructure()).toBeFalse();
     expect(component.structureSource()?.content).toBe(STRUCTURE_TEXT);
     expect(component.paeMatrix()).toBeNull();
+    expect(component.showChainTables()).toBeTrue();
     expect(component.coreUnavailable()).toBeFalse();
     expect(unavailable).not.toHaveBeenCalled();
   });
@@ -337,36 +383,40 @@ describe("SinglePredictionReportComponent", () => {
     expect(unavailable).not.toHaveBeenCalled();
   });
 
-  // --- Single loading gate --------------------------------------------------
-
-  it("shows one spinner and no panels until every fetch has settled", () => {
+  it("shows the structure and scores while the PAE is still loading", async () => {
     const pae = new Subject<string>();
-    resultsService.getResultFileText.and.callFake((_runId, key) =>
-      key === PAE_KEY ? pae.asObservable() : of(STRUCTURE_TEXT)
-    );
-    render([...files, ...scoreFiles, msaFile, ipsaeFile]);
+    resultsService.getResultFileText.and.callFake((_runId, key) => {
+      if (key === PAE_KEY) return pae;
+      return of(key === STRUCTURE_KEY ? STRUCTURE_TEXT : "0\t0.287\r\n");
+    });
+    render([...files, ...scoreFiles]);
+    await renderViewer();
 
-    // The structure and the scores have landed; the PAE has not.
-    expect(component.loading()).toBeTrue();
-    let text: string = fixture.nativeElement.textContent;
-    expect(text).toContain("Loading results");
-    expect(fixture.nativeElement.querySelector("app-pae-matrix")).toBeNull();
-    expect(fixture.nativeElement.querySelector("app-msa-coverage")).toBeNull();
-    expect(text).not.toContain("pTM");
+    const viewer = viewerStub();
+    const element: HTMLElement = fixture.nativeElement;
+    expect(viewer.structureSource()?.content).toBe(STRUCTURE_TEXT);
+    expect(element.textContent).toContain("Loading PAE matrix");
+    expect(element.textContent).toContain("pTM");
+    const matrixPanel = element.querySelector(
+      '[aria-label="Prediction confidence matrix"]'
+    )!;
+    const panelBounds = matrixPanel.getBoundingClientRect();
+    const loadingBounds = matrixPanel
+      .querySelector("app-loading > div")!
+      .getBoundingClientRect();
+    expect(panelBounds.height).toBeGreaterThan(loadingBounds.height);
+    expect(loadingBounds.top + loadingBounds.height / 2).toBeCloseTo(
+      panelBounds.top + panelBounds.height / 2,
+      0
+    );
 
     pae.next(PAE_TSV);
     pae.complete();
     fixture.detectChanges();
 
-    expect(component.loading()).toBeFalse();
-    text = fixture.nativeElement.textContent;
-    expect(text).not.toContain("Loading results");
-    expect(
-      fixture.nativeElement.querySelector("app-pae-matrix")
-    ).not.toBeNull();
-    expect(
-      fixture.nativeElement.querySelector("app-msa-coverage")
-    ).not.toBeNull();
+    expect(element.textContent).not.toContain("Loading PAE matrix");
+    expect(component.paeMatrix()?.size).toBe(3);
+    expect(viewerStub()).toBe(viewer);
   });
 
   it("stops loading even when a fetch fails", () => {
@@ -375,7 +425,7 @@ describe("SinglePredictionReportComponent", () => {
     );
     render();
 
-    expect(component.loading()).toBeFalse();
+    expect(fixture.nativeElement.textContent).not.toContain("Loading results");
     expect(component.paeError()).toBe("Failed to load the PAE matrix file.");
   });
 
@@ -387,7 +437,7 @@ describe("SinglePredictionReportComponent", () => {
     fixture.componentRef.setInput("filesLoading", true);
     fixture.detectChanges();
 
-    expect(component.loading()).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain("Loading results");
     // Not the "missing artifacts" message — the list simply is not in yet.
     expect(fixture.nativeElement.textContent).not.toContain("is missing");
   });
@@ -435,9 +485,14 @@ describe("SinglePredictionReportComponent", () => {
 
   // --- MSA coverage and interface confidence --------------------------------
 
-  it("parses the MSA into coverage", () => {
+  it("loads the alignment once its chart approaches the viewport", async () => {
     render([...files, msaFile]);
-
+    expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
+      "run-1",
+      MSA_KEY
+    );
+    expect(component.paeMatrix()?.size).toBe(3);
+    await revealMsa();
     expect(component.msaCoverage()?.totalSequences).toBe(2);
     expect(component.msaCoverage()?.length).toBe(3);
     expect(component.msaError()).toBeNull();
@@ -460,29 +515,109 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.chainIptmMatrix().rows[0]).toEqual([null, 0.6]);
   });
 
-  it("shows ipSAE alone when the run has no chainwise ipTM", () => {
-    render([...files, ipsaeFile]);
+  it("waits for PAE and the residue index before showing fallback tables", () => {
+    const pae = new Subject<string>();
+    resultsService.getResultFileText.and.callFake((_runId, key) => {
+      if (key === PAE_KEY) return pae;
+      if (key === CHAIN_IPTM_KEY) return of(CHAIN_IPTM_TSV);
+      return of(STRUCTURE_TEXT);
+    });
+    render([...files, msaFile, chainIptmFile]);
+    const report: HTMLElement = fixture.nativeElement;
+    expect(component.hasChainIptmMatrix()).toBeTrue();
+    expect(report.querySelector("app-chain-matrix")).toBeNull();
 
-    expect(component.hasIpsaeMatrix()).toBeTrue();
-    expect(component.hasChainIptmMatrix()).toBeFalse();
-    expect(component.hasInterfaceMatrices()).toBeTrue();
+    pae.next(PAE_TSV);
+    pae.complete();
+    fixture.detectChanges();
+    expect(report.querySelector("app-chain-matrix")).toBeNull();
+
+    component.onResidueIndexDetected(residues.slice(0, 2));
+    fixture.detectChanges();
+    expect(report.querySelector("app-chain-matrix")).not.toBeNull();
+
+    component.onResidueIndexDetected([
+      ...residues.slice(0, 2),
+      { chain: "B", seq: 1 },
+    ]);
+    fixture.detectChanges();
+    expect(report.querySelector("app-chain-matrix")).toBeNull();
+  });
+
+  it("shows ipSAE alone when the run has no chainwise ipTM", () => {
+    render([files[0], ipsaeFile]);
+
+    expect(component.showIpsaeTable()).toBeTrue();
+    expect(component.showIptmTable()).toBeFalse();
+  });
+
+  it("uses the score plot for matching chains and keeps unmatched scores in a table", async () => {
+    render([...files, ipsaeFile, chainIptmFile, chainPtmFile]);
+    await renderViewer();
+    const viewer: MolstarViewerStubComponent = fixture.debugElement.query(
+      By.directive(MolstarViewerStubComponent)
+    ).componentInstance;
+    viewer.residueIndexDetected.emit([
+      { chain: "A", seq: 1 },
+      { chain: "B", seq: 1, atom: "C1" },
+      { chain: "B", seq: 1, atom: "O1" },
+    ]);
+    const colors = new Map([
+      ["A", "#008080"],
+      ["B", "#800080"],
+    ]);
+    viewer.chainColorsDetected.emit(colors);
+    fixture.detectChanges();
+
+    const plot: PaeMatrixComponent = fixture.debugElement.query(
+      By.directive(PaeMatrixComponent)
+    ).componentInstance;
+    expect(plot.availableModes()).toEqual(["PAE", "ipTM", "ipSAE"]);
+    expect(plot.chainColors()).toBe(colors);
+
+    const report: HTMLElement = fixture.nativeElement;
+    const ipsaeTable = report.querySelector(
+      '[aria-label="Interface confidence, ipSAE"]'
+    );
+    expect(ipsaeTable?.textContent).toContain("0.80");
+    expect(
+      report.querySelector('[aria-label="Interface confidence, ipTM"]')
+    ).toBeNull();
+    const ipsae = report.querySelector<HTMLInputElement>(
+      '[aria-label="Matrix score"] input[value="ipSAE"]'
+    )!;
+    ipsae.click();
+    fixture.detectChanges();
+    expect(plot.mode()).toBe("ipSAE");
+    plot.cursor.set({ row: 0, col: 0 });
+    expect(plot.announcement()).toContain("pTM 0.9100");
+    plot.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    plot.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    fixture.detectChanges();
+
+    expect(component.selectedIndices()).toEqual([0, 1, 2]);
+    expect(viewer.selectionRequest()?.tokens).toBe("A1,B1");
+    expect(
+      report.querySelector('[aria-label="Selected residues"]')?.textContent
+    ).toContain("A:1–B:1 (2 residues)");
   });
 
   it("has no chain matrices for a run without the chainwise files", () => {
     render();
 
-    expect(component.hasInterfaceMatrices()).toBeFalse();
+    expect(component.showChainTables()).toBeFalse();
     expect(component.ipsaeMatrix().chains).toEqual([]);
     expect(component.chainIptmMatrix().chains).toEqual([]);
   });
 
-  it("reports a failed MSA request without breaking the rest", () => {
+  it("reports a failed MSA request without breaking the rest", async () => {
     resultsService.getResultFileText.and.callFake((_runId, key) => {
       if (key === MSA_KEY) return throwError(() => new Error("nope"));
       if (key === PAE_KEY) return of(PAE_TSV);
       return of(STRUCTURE_TEXT);
     });
     render([...files, msaFile]);
+    await revealMsa();
 
     expect(component.msaError()).toBe("Failed to load the alignment file.");
     expect(component.paeMatrix()?.size).toBe(3);
@@ -503,12 +638,19 @@ describe("SinglePredictionReportComponent", () => {
   it("clears the selection in both views when the matrix clears", () => {
     render();
     component.onResidueIndexDetected(residues);
-    component.onMatrixSelectionChange([0, 1]);
+    component.onMatrixSelectionChange([0, 2]);
+    fixture.detectChanges();
+    const readout = fixture.nativeElement.querySelector(
+      '[aria-label="Selected residues"]'
+    ) as HTMLElement;
+    expect(readout.textContent).toContain("A:1, A:3 (2 residues)");
 
     component.onMatrixSelectionChange([]);
+    fixture.detectChanges();
 
     expect(component.selectedIndices()).toEqual([]);
     expect(component.viewerSelectionRequest()).toEqual({ tokens: "" });
+    expect(readout.textContent?.trim()).toBe("");
   });
 
   it("re-applies an identical matrix selection with a fresh request object", () => {
@@ -529,9 +671,23 @@ describe("SinglePredictionReportComponent", () => {
     fixture.debugElement.query(By.directive(MolstarViewerStubComponent))
       .componentInstance;
 
-  it("falls back when Mol* cannot render the fetched structure", () => {
+  it("keeps reported chain scores accessible when the deferred viewer fails", async () => {
+    render([...files, chainIptmFile]);
+    const [viewer] = await fixture.getDeferBlocks();
+    await viewer.render(DeferBlockState.Error);
+    fixture.detectChanges();
+
+    const report: HTMLElement = fixture.nativeElement;
+    expect(report.textContent).toContain("Open packaged report");
+    expect(report.querySelector("app-chain-matrix")?.textContent).toContain(
+      "0.60"
+    );
+  });
+
+  it("falls back when Mol* cannot render the fetched structure", async () => {
     const unavailable = jasmine.createSpy("unavailable");
     render();
+    await renderViewer();
     component.unavailable.subscribe(unavailable);
 
     // The fetch succeeded, so only the viewer knows the file is unusable.
@@ -546,8 +702,9 @@ describe("SinglePredictionReportComponent", () => {
     expect(unavailable).toHaveBeenCalled();
   });
 
-  it("shows the render failure in place of the viewer", () => {
+  it("shows the render failure in place of the viewer", async () => {
     render();
+    await renderViewer();
     viewerStub().loadError.emit("Invalid CIF");
     fixture.detectChanges();
 
@@ -559,9 +716,10 @@ describe("SinglePredictionReportComponent", () => {
     ).toBeNull();
   });
 
-  it("ignores a render failure once the structure is gone", () => {
+  it("ignores a render failure once the structure is gone", async () => {
     const unavailable = jasmine.createSpy("unavailable");
     render();
+    await renderViewer();
     component.unavailable.subscribe(unavailable);
     const stub = viewerStub();
 
@@ -595,6 +753,7 @@ describe("SinglePredictionReportComponent", () => {
     fixture.componentRef.setInput("files", [files[0], nextPae]);
     fixture.detectChanges();
 
+    expect(stale.observed).toBeFalse();
     stale.next("9\t9\n9\t9\n");
     stale.complete();
     fixture.detectChanges();
@@ -604,7 +763,7 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.paeError()).toBeNull();
   });
 
-  it("drops an alignment response for a file the run has moved off", () => {
+  it("drops an alignment response for a file the run has moved off", async () => {
     const stale = new Subject<string>();
     resultsService.getResultFileText.and.callFake((_runId, key) => {
       if (key === MSA_KEY) return stale.asObservable();
@@ -612,11 +771,14 @@ describe("SinglePredictionReportComponent", () => {
       return of(STRUCTURE_TEXT);
     });
     render([...files, msaFile]);
+    await revealMsa();
+    expect(stale.observed).toBeTrue();
 
     // Drop the alignment from the run before its body arrives.
     fixture.componentRef.setInput("files", files);
     fixture.detectChanges();
 
+    expect(stale.observed).toBeFalse();
     stale.next("not an alignment");
     stale.complete();
     fixture.detectChanges();
