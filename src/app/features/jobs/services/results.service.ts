@@ -25,6 +25,7 @@ export interface ResultSettingParamsResponse {
 export interface ResultDownloadsResponse {
   runId: string;
   downloads: ResultDownloadItem[];
+  downloadAllStatus?: "pending" | "building" | "ready" | "failed";
   /** Categories bundled as a zip - fetch via `downloadCategory`. */
   zipCategories?: string[];
 }

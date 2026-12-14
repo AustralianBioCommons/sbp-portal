@@ -181,7 +181,8 @@
               >
                 <span class="flex items-center gap-2">
                   <ng-icon name="heroArrowDownTray" size="16"></ng-icon>
-                  Download all files
+                  @if (preparingDownloadAll()) { Downloads: Preparing } @else {
+                  Download all files }
                 </span>
               </app-button>
               } @else if (tabInfo.id === 'settings') {
