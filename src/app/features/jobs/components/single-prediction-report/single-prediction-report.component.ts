@@ -10,7 +10,7 @@ import {
   ChangeDetectionStrategy,
 } from "@angular/core";
 import type { WritableSignal } from "@angular/core";
-import { EMPTY, Subscription, catchError } from "rxjs";
+import { EMPTY, Subscription, catchError, of } from "rxjs";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import {
   heroArrowPath,
@@ -41,18 +41,22 @@ import {
   ResidueRef,
   ResultFileRef,
   StructureArtifact,
+  artifactsForStructure,
   buildChainPairMatrix,
   buildResidueLookup,
+  expandColabfoldMsaCopies,
   updateResidueSelection,
   findChainwiseArtifact,
   findMetricArtifact,
   findMsaArtifact,
   findPaeArtifact,
   findStructureArtifact,
+  paeArtifactRank,
   parseChainPairScores,
-  parseModelScore,
+  parseModelScores,
   parseMsaCoverage,
   parsePaeMatrix,
+  publishedModelRank,
   residueIndicesToTokens,
   selectedResidueRanges,
 } from "../../shared/prediction-results.utils";
@@ -85,6 +89,7 @@ import {
 })
 export class SinglePredictionReportComponent {
   private readonly msaPlot = viewChild<MsaCoverageComponent>("msaPlot");
+  private readonly paePlot = viewChild(PaeMatrixComponent);
   private readonly viewerLoadFailure = viewChild("viewerLoadFailure");
   protected readonly structureViewer =
     viewChild<MolstarViewerComponent>("viewer");
@@ -172,32 +177,107 @@ export class SinglePredictionReportComponent {
   readonly structureArtifact = computed(() =>
     findStructureArtifact(this.files())
   );
-  readonly paeArtifact = computed(() => findPaeArtifact(this.files()));
+  private readonly modelArtifacts = computed(() =>
+    artifactsForStructure(this.files(), this.structureArtifact())
+  );
+  private readonly publishedRank = computed(() =>
+    publishedModelRank(this.structureArtifact())
+  );
+  private readonly candidatePae = computed(() =>
+    findPaeArtifact(this.modelArtifacts(), this.publishedRank())
+  );
+  private readonly candidatePaeRank = computed(() =>
+    paeArtifactRank(this.candidatePae())
+  );
+  private readonly modelRank = computed(
+    () =>
+      this.publishedRank() ??
+      (this.checkColabfoldRank() ? undefined : this.candidatePaeRank()) ??
+      this.ptmScores()?.topRank
+  );
+  // The legacy ColabFold exporters start at either 0 or 1. Rank 1 can also
+  // be the second model of a partial zero-based export.
+  private readonly checkColabfoldRank = computed(
+    () =>
+      this.candidatePaeRank() === 1 &&
+      /\/colabfold\/top_ranked_structures\//i.test(
+        this.structureArtifact()?.key ?? ""
+      )
+  );
+  private readonly checkingModelRank = computed(
+    () =>
+      this.modelRank() === undefined &&
+      !!this.ptmArtifact() &&
+      this.ptmScores() === null
+  );
+  private readonly canReadModelScores = computed(
+    () =>
+      !this.checkingModelRank() &&
+      (!this.checkColabfoldRank() || this.modelRank() !== undefined)
+  );
+  readonly paeArtifact = computed(() =>
+    this.checkColabfoldRank() && this.modelRank() !== 1
+      ? null
+      : this.candidatePae()
+  );
   readonly paeLoading = computed(
-    () => !!this.paeArtifact() && !this.paeMatrix() && !this.paeError()
+    () =>
+      (this.checkColabfoldRank() && this.checkingModelRank()) ||
+      (!!this.paeArtifact() && !this.paeMatrix() && !this.paeError())
   );
   readonly ptmArtifact = computed(() =>
-    findMetricArtifact(this.files(), "ptm")
+    findMetricArtifact(this.modelArtifacts(), "ptm", this.structureArtifact())
   );
   readonly iptmArtifact = computed(() =>
-    findMetricArtifact(this.files(), "iptm")
+    findMetricArtifact(this.modelArtifacts(), "iptm", this.structureArtifact())
   );
 
-  readonly msaArtifact = computed(() => findMsaArtifact(this.files()));
+  readonly msaArtifact = computed(() => findMsaArtifact(this.modelArtifacts()));
   readonly ipsaeArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "ipsae")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "ipsae",
+      this.structureArtifact()
+    )
   );
   readonly chainIptmArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "iptm")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "iptm",
+      this.structureArtifact()
+    )
   );
   readonly chainPtmArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "ptm")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "ptm",
+      this.structureArtifact()
+    )
   );
 
-  private readonly ptm = signal<number | null>(null);
+  private readonly ptmFile = signal<{ key: string; text: string } | null>(null);
+  private readonly ptmScores = computed(() => {
+    const file = this.ptmFile();
+    return file && file.key === this.ptmArtifact()?.key
+      ? parseModelScores(file.text)
+      : null;
+  });
+  private readonly ptm = computed(() =>
+    this.canReadModelScores()
+      ? (this.ptmScores()?.scoreForRank(this.modelRank()) ?? null)
+      : null
+  );
   private readonly iptm = signal<number | null>(null);
 
-  readonly msaCoverage = signal<MsaCoverage | null>(null);
+  private readonly loadedMsa = signal<MsaCoverage | null>(null);
+  readonly msaCoverage = computed(() => {
+    const coverage = this.loadedMsa();
+    const key = this.msaArtifact()?.key ?? "";
+    return coverage &&
+      /\/colabfold\/[^/]+\/[^/]+_colabfold_msa\.tsv$/i.test(key)
+      ? expandColabfoldMsaCopies(coverage, this.msaResidues())
+      : coverage;
+  });
   readonly msaError = signal<string | null>(null);
 
   readonly ipsaeScores = signal<ChainPairScore[]>([]);
@@ -308,7 +388,11 @@ export class SinglePredictionReportComponent {
     effect((onCleanup) => {
       const artifact = this.paeArtifact();
       this.paeMatrix.set(null);
-      this.paeError.set(null);
+      this.paeError.set(
+        !artifact && this.checkColabfoldRank() && !this.checkingModelRank()
+          ? "The available PAE matrix could not be matched to the displayed model."
+          : null
+      );
       if (artifact) {
         const request = this.loadPae(this.runId(), artifact.key);
         onCleanup(() => request.unsubscribe());
@@ -317,9 +401,13 @@ export class SinglePredictionReportComponent {
 
     effect((onCleanup) => {
       const artifact = this.ptmArtifact();
-      this.ptm.set(null);
+      this.ptmFile.set(null);
       if (artifact) {
-        const request = this.loadScore(this.runId(), artifact.key, "ptm");
+        const request = this.readScore(
+          this.runId(),
+          artifact.key,
+          "ptm"
+        ).subscribe((text) => this.ptmFile.set({ key: artifact.key, text }));
         onCleanup(() => request.unsubscribe());
       }
     });
@@ -327,15 +415,22 @@ export class SinglePredictionReportComponent {
     effect((onCleanup) => {
       const artifact = this.iptmArtifact();
       this.iptm.set(null);
-      if (artifact) {
-        const request = this.loadScore(this.runId(), artifact.key, "iptm");
+      if (artifact && this.canReadModelScores()) {
+        const rank = this.modelRank();
+        const request = this.readScore(
+          this.runId(),
+          artifact.key,
+          "iptm"
+        ).subscribe((text) =>
+          this.iptm.set(parseModelScores(text).scoreForRank(rank))
+        );
         onCleanup(() => request.unsubscribe());
       }
     });
 
     effect((onCleanup) => {
       const artifact = this.msaArtifact();
-      this.msaCoverage.set(null);
+      this.loadedMsa.set(null);
       this.msaError.set(null);
       if (artifact && this.msaPlot()) {
         const request = this.loadMsa(this.runId(), artifact.key);
@@ -343,44 +438,25 @@ export class SinglePredictionReportComponent {
       }
     });
 
-    effect((onCleanup) => {
-      const artifact = this.ipsaeArtifact();
-      this.ipsaeScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.ipsaeScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
-
-    effect((onCleanup) => {
-      const artifact = this.chainIptmArtifact();
-      this.chainIptmScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.chainIptmScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
-
-    effect((onCleanup) => {
-      const artifact = this.chainPtmArtifact();
-      this.chainPtmScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.chainPtmScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
+    for (const [getArtifact, scores] of [
+      [this.ipsaeArtifact, this.ipsaeScores],
+      [this.chainIptmArtifact, this.chainIptmScores],
+      [this.chainPtmArtifact, this.chainPtmScores],
+    ] as const) {
+      effect((onCleanup) => {
+        const artifact = getArtifact();
+        scores.set([]);
+        if (artifact && this.canReadModelScores()) {
+          const request = this.loadChainPairScores(
+            this.runId(),
+            artifact.key,
+            scores,
+            this.modelRank()
+          );
+          onCleanup(() => request.unsubscribe());
+        }
+      });
+    }
   }
 
   // ── Selection wiring ──────────────────────────────────────────────────────
@@ -424,7 +500,8 @@ export class SinglePredictionReportComponent {
     if (!matrix) return true;
     const residueCount = this.residueIndex().length;
     if (!residueCount) return false;
-    if (matrix.size !== residueCount) return true;
+    if (matrix.size !== residueCount || this.paePlot()?.countMismatch())
+      return true;
 
     const chains = this.indexedChains();
     return scores.some(({ pair }) => {
@@ -473,7 +550,7 @@ export class SinglePredictionReportComponent {
       )
       .subscribe((content) => {
         try {
-          this.msaCoverage.set(parseMsaCoverage(content));
+          this.loadedMsa.set(parseMsaCoverage(content));
         } catch (err) {
           this.msaError.set(
             err instanceof Error ? err.message : "Could not read the alignment."
@@ -486,7 +563,8 @@ export class SinglePredictionReportComponent {
   private loadChainPairScores(
     runId: string,
     key: string,
-    target: WritableSignal<ChainPairScore[]>
+    target: WritableSignal<ChainPairScore[]>,
+    rank: number | undefined
   ): Subscription {
     return this.resultsService
       .getResultFileText(runId, key)
@@ -497,29 +575,28 @@ export class SinglePredictionReportComponent {
         })
       )
       .subscribe((content) => {
-        target.set(parseChainPairScores(content));
+        // Legacy derived scores store the maximum per pair. Native Boltz ipTM
+        // and flat ipSAE export each orientation separately.
+        const unorderedPairs =
+          /_chainwise\.tsv$/i.test(key) ||
+          /\/(?:boltz|colabfold|alphafold2\/(?:standard|split_msa_prediction))\/[^/]+\/[^/]+_chainwise_ipsae\.tsv$/i.test(
+            key
+          ) ||
+          /\/(?:colabfold|alphafold2\/(?:standard|split_msa_prediction))\/[^/]+\/[^/]+_chainwise_iptm\.tsv$/i.test(
+            key
+          );
+        target.set(parseChainPairScores(content, unorderedPairs, rank));
       });
   }
 
   /** Scores are supplementary: a failure omits the value rather than erroring. */
-  private loadScore(
-    runId: string,
-    key: string,
-    metric: PredictionMetric
-  ): Subscription {
-    const target = metric === "ptm" ? this.ptm : this.iptm;
-
-    return this.resultsService
-      .getResultFileText(runId, key)
-      .pipe(
-        catchError((err) => {
-          console.warn(`Could not load the ${metric} score:`, err);
-          return EMPTY;
-        })
-      )
-      .subscribe((content) => {
-        target.set(parseModelScore(content));
-      });
+  private readScore(runId: string, key: string, metric: PredictionMetric) {
+    return this.resultsService.getResultFileText(runId, key).pipe(
+      catchError((err) => {
+        console.warn(`Could not load the ${metric} score:`, err);
+        return of("");
+      })
+    );
   }
 
   private loadPae(runId: string, key: string): Subscription {

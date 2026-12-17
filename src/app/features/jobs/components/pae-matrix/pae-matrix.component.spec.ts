@@ -57,6 +57,40 @@ describe("PaeMatrixComponent", () => {
     expect(component.interactive()).toBeTrue();
   });
 
+  it("maps PAE header order to structure indices in both selection directions", () => {
+    fixture.componentRef.setInput("matrix", {
+      ...matrix,
+      chainSegments: [
+        { chain: "B", start: 0, end: 1 },
+        { chain: "A", start: 2, end: 3 },
+      ],
+    });
+    fixture.componentRef.setInput("highlightedIndices", [3]);
+    fixture.detectChanges();
+    expect(component.residueLabel(0)).toBe("B5");
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 1, rowEnd: 1, colStart: 1, colEnd: 1 },
+    ]);
+
+    const emit = spyOn(component.selectionChange, "emit");
+    component.cursor.set({ row: 0, col: 3 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(emit).toHaveBeenCalledOnceWith([1, 2]);
+  });
+
+  it("rejects mismatched token chains even when the total count agrees", () => {
+    fixture.componentRef.setInput("matrix", {
+      ...matrix,
+      chainSegments: [
+        { chain: "A", start: 0, end: 2 },
+        { chain: "B", start: 3, end: 3 },
+      ],
+    });
+    fixture.detectChanges();
+    expect(component.interactive()).toBeFalse();
+    expect(component.countMismatch()).toBeTrue();
+  });
+
   it("is not interactive without a residue index", () => {
     fixture.componentRef.setInput("residues", []);
     fixture.detectChanges();
@@ -88,18 +122,18 @@ describe("PaeMatrixComponent", () => {
     expect(component.residueLabel(2)).toBe("B5");
   });
 
-  it("labels a ligand's rows by atom, since they share one residue number", () => {
+  it("labels ligand rows by residue and matrix token without assigning an atom name", () => {
     fixture.componentRef.setInput("residues", [
       { chain: "A", seq: 1 },
       { chain: "A", seq: 2 },
-      { chain: "B", seq: 1, atom: "PA" },
-      { chain: "B", seq: 1, atom: "O1A" },
+      { chain: "B", seq: 1, name: "HEM", atom: "PA" },
+      { chain: "B", seq: 1, name: "HEM", atom: "O1A" },
     ]);
     fixture.detectChanges();
 
     expect(component.residueLabel(1)).toBe("A2");
-    expect(component.residueLabel(2)).toBe("B:PA");
-    expect(component.residueLabel(3)).toBe("B:O1A");
+    expect(component.residueLabel(2)).toBe("B:1 HEM (token 3)");
+    expect(component.residueLabel(3)).toBe("B:1 HEM (token 4)");
     expect(component.interactive()).toBeTrue();
   });
 
@@ -294,7 +328,7 @@ describe("PaeMatrixComponent", () => {
     component.cursor.set({ row: 0, col: 2 });
 
     expect(component.announcement()).toBe(
-      "A1 and B5, predicted aligned error 20.00 angstroms."
+      "Aligned A1, scored B5, predicted aligned error 20.00 angstroms."
     );
   });
 
@@ -1263,7 +1297,7 @@ describe("PaeMatrixComponent", () => {
   });
 
   it("falls back to a positional label outside the residue index", () => {
-    expect(component.residueLabel(9)).toBe("Residue 10");
+    expect(component.residueLabel(9)).toBe("Token 10");
   });
 
   it("has nothing to describe without a matrix", () => {

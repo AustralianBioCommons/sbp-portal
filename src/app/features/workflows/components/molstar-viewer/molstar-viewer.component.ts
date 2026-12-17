@@ -64,6 +64,7 @@ import {
 import {
   isPolymer,
   isProtein,
+  WaterNames,
 } from "molstar/lib/mol-model/structure/model/types";
 import { OrderedSet } from "molstar/lib/mol-data/int";
 import {
@@ -1097,6 +1098,8 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
               }
               residueMap.get(chain)!.add(resNum);
 
+              const name = atomicHierarchy.atoms.label_comp_id.value(atomIdx);
+              if (WaterNames.has(name)) return;
               if (!tokens.has(chain)) tokens.set(chain, new Map());
               const chainTokens = tokens.get(chain)!;
               const existing = chainTokens.get(resNum);
@@ -1107,7 +1110,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
                 chainTokens.set(resNum, {
                   polymer,
                   protein,
-                  name: atomicHierarchy.atoms.label_comp_id.value(atomIdx),
+                  name,
                   atoms: polymer ? [] : [atomIdVal(atomIdx)],
                 });
               } else if (!existing.polymer) {
@@ -1136,33 +1139,31 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
   }
 
   /**
-   * PAE token order, which is how Boltz scores them: chains alphabetically,
-   * residues ascending, a ligand one token per atom in file order.
+   * Structure order: chains in file order, residues ascending, and one token
+   * per ligand atom. PAE headers may supply a separate chain order.
    */
   private static toOrderedTokens(
     chains: Map<string, Map<number, ResidueToken>>
   ): ResidueRef[] {
-    return [...chains.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .flatMap(([chain, residues]) =>
-        [...residues.entries()]
-          .sort(([a], [b]) => a - b)
-          .flatMap(([seq, token]) => {
-            const code = token.protein
-              ? getProteinOneLetterCode(token.name)
-              : getNucleicOneLetterCode(token.name);
-            const residue = {
-              chain,
-              seq,
-              name: token.name,
-              code: token.polymer && code !== "X" ? code : token.name,
-              protein: token.protein,
-            };
-            return token.polymer
-              ? [residue]
-              : token.atoms.map((atom) => ({ ...residue, atom }));
-          })
-      );
+    return [...chains.entries()].flatMap(([chain, residues]) =>
+      [...residues.entries()]
+        .sort(([a], [b]) => a - b)
+        .flatMap(([seq, token]) => {
+          const code = token.protein
+            ? getProteinOneLetterCode(token.name)
+            : getNucleicOneLetterCode(token.name);
+          const residue = {
+            chain,
+            seq,
+            name: token.name,
+            code: token.polymer && code !== "X" ? code : token.name,
+            protein: token.protein,
+          };
+          return token.polymer
+            ? [residue]
+            : token.atoms.map((atom) => ({ ...residue, atom }));
+        })
+    );
   }
 
   /** Mol* recreates its image-only project link when the viewport empties. */

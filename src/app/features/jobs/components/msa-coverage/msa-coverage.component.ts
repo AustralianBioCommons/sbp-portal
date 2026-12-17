@@ -93,7 +93,7 @@ export class MsaCoverageComponent implements OnDestroy {
     const { pointer, row } = cell;
     const column = pointer?.column ?? this.picker()?.cursor() ?? 0;
     const residue = this.linked() ? this.columnResidues()[column] : undefined;
-    const identity = Math.round(msa.identity[row] * 255) / 255;
+    const identity = msa.identity[row];
     return {
       x: pointer?.x ?? (column + 0.5) / msa.length,
       y: pointer?.y ?? (row + 0.5) / msa.sequences,
@@ -109,11 +109,16 @@ export class MsaCoverageComponent implements OnDestroy {
   });
   readonly highlightedIndices = input<readonly number[]>([]);
   readonly selectionChange = output<number[]>();
-  readonly linked = computed(
-    () =>
-      this.proteinPositions().length > 0 &&
-      this.proteinPositions().length === this.coverage()?.length
-  );
+  readonly linked = computed(() => {
+    const msa = this.coverage();
+    const columns = this.columnResidues();
+    return (
+      !!msa &&
+      this.proteinPositions().length === msa.length &&
+      columns.length === msa.length &&
+      columns.every(({ code }, index) => code === msa.query[index])
+    );
+  });
   readonly columnAt = (event: PointerEvent): number | null => {
     if (!this.linked()) return null;
     const { left, width } = (

@@ -43,11 +43,12 @@ const polymer = (...seqs: number[]): Map<number, Token> =>
   );
 
 describe("MolstarViewerComponent report picking", () => {
-  it("identifies protein, DNA and ligand positions and emits the clicked author residue", async () => {
+  it("indexes protein, DNA and ligands, skips water, and picks by author residue", async () => {
     const pdb = [
       "ATOM      1  CA  ALA A   8      11.000  12.000  13.000  1.00 80.00           C",
       "ATOM      2  P    DA B   1      15.000  12.000  13.000  1.00 80.00           P",
       "HETATM    3 ZN    ZN C   1      18.000  12.000  13.000  1.00 80.00          ZN",
+      "HETATM    4  O   HOH D   1      19.000  12.000  13.000  1.00 80.00           O",
       "END",
     ].join("\n");
     const parsed = await parsePDB(pdb).run();
@@ -266,18 +267,18 @@ describe("MolstarViewerComponent coloring", () => {
 });
 
 describe("MolstarViewerComponent.toOrderedTokens", () => {
-  it("orders chains alphabetically then residues ascending", () => {
+  it("preserves structure chain order and sorts each chain by residue number", () => {
     const chains = new Map([
       ["B", polymer(11, 10)],
       ["A", polymer(2, 1, 3)],
     ]);
 
     expect(statics().toOrderedTokens(chains)).toEqual([
+      { chain: "B", seq: 10, code: "V", name: "VAL", protein: true },
+      { chain: "B", seq: 11, code: "V", name: "VAL", protein: true },
       { chain: "A", seq: 1, code: "V", name: "VAL", protein: true },
       { chain: "A", seq: 2, code: "V", name: "VAL", protein: true },
       { chain: "A", seq: 3, code: "V", name: "VAL", protein: true },
-      { chain: "B", seq: 10, code: "V", name: "VAL", protein: true },
-      { chain: "B", seq: 11, code: "V", name: "VAL", protein: true },
     ]);
   });
 
@@ -339,7 +340,7 @@ describe("MolstarViewerComponent.toOrderedTokens", () => {
     ]);
   });
 
-  it("keeps ligand chains in their alphabetical place between polymers", () => {
+  it("keeps ligand chains in their structure order between polymers", () => {
     const chains = new Map([
       ["E", polymer(1)],
       [
@@ -363,7 +364,7 @@ describe("MolstarViewerComponent.toOrderedTokens", () => {
       statics()
         .toOrderedTokens(chains)
         .map((token) => token.chain)
-    ).toEqual(["A", "C", "C", "E"]);
+    ).toEqual(["E", "C", "C", "A"]);
   });
 
   it("returns an empty list for an empty map", () => {

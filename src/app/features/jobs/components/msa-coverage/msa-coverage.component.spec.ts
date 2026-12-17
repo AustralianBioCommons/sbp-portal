@@ -50,6 +50,21 @@ describe("MsaCoverageComponent", () => {
     expect(handle()).toBeNull();
 
     fixture.componentRef.setInput("proteinPositions", [[0], [1], [2], [3]]);
+    fixture.componentRef.setInput("columnResidues", [
+      { chain: "A", seq: 1, code: "D" },
+      { chain: "A", seq: 2, code: "C" },
+      { chain: "A", seq: 3, code: "E" },
+      { chain: "A", seq: 4, code: "F" },
+    ]);
+    fixture.detectChanges();
+    expect(handle()).toBeNull();
+
+    fixture.componentRef.setInput("columnResidues", [
+      { chain: "A", seq: 1, code: "C" },
+      { chain: "A", seq: 2, code: "D" },
+      { chain: "A", seq: 3, code: "E" },
+      { chain: "A", seq: 4, code: "F" },
+    ]);
     fixture.detectChanges();
     const plot = host.querySelector<HTMLElement>('[role="slider"]')!;
     const bounds = plot.getBoundingClientRect();
@@ -75,14 +90,14 @@ describe("MsaCoverageComponent", () => {
   });
 
   it("tracks the cell under the pointer even when the tooltip overlaps it", () => {
-    const msa = parseMsaCoverage("1 2 3 4\n1 9 21 4\n1 2 3 2");
+    const msa = parseMsaCoverage("1 2 5 4\n1 9 21 4\n1 2 5 2");
     fixture.componentRef.setInput("coverage", msa);
     fixture.componentRef.setInput("proteinPositions", [[0], [1], [4], [5]]);
     fixture.componentRef.setInput("columnResidues", [
-      { chain: "A", seq: 1 },
-      { chain: "A", seq: 2 },
+      { chain: "A", seq: 1, code: "C" },
+      { chain: "A", seq: 2, code: "D" },
       { chain: "C", seq: 8, code: "G", name: "GLY" },
-      { chain: "C", seq: 9 },
+      { chain: "C", seq: 9, code: "F" },
     ]);
     fixture.detectChanges();
 
@@ -108,7 +123,7 @@ describe("MsaCoverageComponent", () => {
       fixture.detectChanges();
     };
     move(250);
-    expect(lines()).toEqual(["C:8 GLY — 67% identity", "Gap"]);
+    expect(lines()).toEqual(["C:8 GLY — 50% identity", "Gap"]);
     const firstY = tip()!.style.getPropertyValue("--pointer-y");
     move(235);
     expect(tip()!.style.getPropertyValue("--pointer-y")).not.toBe(firstY);
@@ -155,6 +170,23 @@ describe("MsaCoverageComponent", () => {
     key("Escape");
     expect(host.querySelector('[role="tooltip"]')).toBeNull();
     expect(select).not.toHaveBeenCalled();
+  });
+
+  it("uses the alignment's identity value in the tooltip", () => {
+    const query = Array<string>(224).fill("1");
+    const match = [...query.slice(0, 113), ...Array<string>(111).fill("2")];
+    fixture.componentRef.setInput(
+      "coverage",
+      parseMsaCoverage([query, match].map((row) => row.join("\t")).join("\n"))
+    );
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const plot = host.querySelector<HTMLElement>('[role="application"]')!;
+    plot.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    fixture.detectChanges();
+    const tip = plot.querySelector('[role="tooltip"]')!;
+    expect(tip.textContent).toContain("50% identity");
+    expect(tip.textContent).toContain("Value 0.50");
   });
 
   it("keeps the tooltip inside a narrow plot at either edge", async () => {

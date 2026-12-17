@@ -34,7 +34,6 @@ import {
   formatResidueToken,
   selectionBands,
   updateResidueSelection,
-  formatTokenLabel,
 } from "../../shared/prediction-results.utils";
 
 type MatrixMode = "PAE" | "ipTM" | "ipSAE";
@@ -113,18 +112,18 @@ const MAX_PLOT_SIDE = 460;
 })
 export class PaeMatrixComponent implements OnDestroy {
   matrix = input<PaeMatrix | null>(null);
-  /** Ordered polymer and ligand tokens; index i names row/column i of the matrix. */
+  /** Polymer and ligand tokens in structure order. */
   residues = input<readonly ResidueRef[]>([]);
   chainColors = input<ReadonlyMap<string, string>>(new Map());
   chainIptm = input<readonly ChainPairScore[]>([]);
   chainIpsae = input<readonly ChainPairScore[]>([]);
   chainPtm = input<readonly ChainPairScore[]>([]);
-  /** Shared selection in matrix token order. */
+  /** Shared selection in structure token order. */
   highlightedIndices = input<readonly number[]>([]);
   loading = input(false);
   errorMessage = input<string | null>(null);
 
-  /** Emits the residue indices covered by a matrix selection (rows and columns). */
+  /** Emits the structure token indices covered by the selected rows and columns. */
   selectionChange = output<number[]>();
 
   private readonly document = inject(DOCUMENT);
@@ -175,17 +174,42 @@ export class PaeMatrixComponent implements OnDestroy {
 
   readonly size = computed(() => this.matrix()?.size ?? 0);
 
-  readonly chainSegments = computed<ChainSegment[]>(() =>
-    buildChainSegments(this.residues())
+  private readonly tokenOrder = computed(() => {
+    const matrix = this.matrix();
+    const residues = this.residues();
+    if (!matrix || !matrix.size || residues.length !== matrix.size) return null;
+    if (!matrix.chainSegments) return residues.map((_, index) => index);
+
+    const byChain = new Map<string, number[]>();
+    residues.forEach(({ chain }, index) => {
+      const positions = byChain.get(chain);
+      if (positions) positions.push(index);
+      else byChain.set(chain, [index]);
+    });
+    const order: number[] = [];
+    for (const { chain, start, end } of matrix.chainSegments) {
+      const positions = byChain.get(chain);
+      if (positions?.length !== end - start + 1) return null;
+      order.push(...positions);
+      byChain.delete(chain);
+    }
+    return order;
+  });
+  private readonly matrixResidues = computed(() => {
+    const residues = this.residues();
+    return this.tokenOrder()?.map((index) => residues[index]) ?? [];
+  });
+
+  readonly chainSegments = computed<ChainSegment[]>(
+    () =>
+      this.matrix()?.chainSegments ?? buildChainSegments(this.matrixResidues())
   );
 
   /**
    * Exact, not at-least: a spare residue offsets every index past it, so
    * selections would silently point at the wrong structure residue.
    */
-  readonly interactive = computed(
-    () => this.size() > 0 && this.residues().length === this.size()
-  );
+  readonly interactive = computed(() => this.tokenOrder() !== null);
 
   readonly availableModes = computed(() => {
     const modes: MatrixMode[] = ["PAE"];
@@ -216,14 +240,14 @@ export class PaeMatrixComponent implements OnDestroy {
 
   readonly countMismatch = computed(() => {
     const residueCount = this.residues().length;
-    return residueCount > 0 && this.size() > 0 && residueCount !== this.size();
+    return residueCount > 0 && this.size() > 0 && !this.interactive();
   });
 
   readonly numberByResidue = computed(
     () =>
       this.chainSegments().length === 1 &&
       this.interactive() &&
-      this.residues().every((residue) => !residue.atom)
+      this.matrixResidues().every((residue) => !residue.atom)
   );
 
   readonly axisTicks = computed<{ index: number; label: string }[]>(() => {
@@ -232,7 +256,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
     const step = tickStep(size);
     const byResidue = this.numberByResidue();
-    const residues = this.residues();
+    const residues = this.matrixResidues();
     const ticks: { index: number; label: string }[] = [];
 
     if (byResidue) {
@@ -256,11 +280,20 @@ export class PaeMatrixComponent implements OnDestroy {
   });
 
   private readonly residueLookup = computed(() =>
-    buildResidueLookup(this.residues())
+    buildResidueLookup(this.matrixResidues())
   );
-  readonly highlightSet = computed(() => new Set(this.highlightedIndices()), {
-    equal: sameSet,
-  });
+  readonly highlightSet = computed(
+    () => {
+      const selection = new Set(this.highlightedIndices());
+      if (!this.matrix()?.chainSegments) return selection;
+      const tokens = new Set<number>();
+      this.tokenOrder()?.forEach((index, token) => {
+        if (selection.has(index)) tokens.add(token);
+      });
+      return tokens;
+    },
+    { equal: sameSet }
+  );
 
   readonly highlightBands = computed(() =>
     this.interactive()
@@ -420,7 +453,7 @@ export class PaeMatrixComponent implements OnDestroy {
     if (value === null) return "";
     const score = this.scoreReadout(cursor);
     if (score) return `${score.chains}, ${score.text}.`;
-    return `${this.residueLabel(cursor.row)} and ${this.residueLabel(
+    return `Aligned ${this.residueLabel(cursor.row)}, scored ${this.residueLabel(
       cursor.col
     )}, predicted aligned error ${value.toFixed(2)} angstroms.`;
   });
@@ -692,9 +725,12 @@ export class PaeMatrixComponent implements OnDestroy {
   // ── Labels ────────────────────────────────────────────────────────────────
 
   residueLabel(index: number): string {
-    const residues = this.residues();
-    const residue = residues[index];
-    return residue ? formatTokenLabel(residue) : `Residue ${index + 1}`;
+    const residue = this.matrixResidues()[index];
+    if (!residue) return `Token ${index + 1}`;
+    if (!residue.atom) return `${residue.chain}${residue.seq}`;
+    // The TSV does not identify which ligand atom contributed each PAE token.
+    const name = residue.name ? ` ${residue.name}` : "";
+    return `${residue.chain}:${residue.seq}${name} (token ${index + 1})`;
   }
 
   valueAt(row: number, col: number): number | null {
@@ -722,7 +758,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
   private scoreReadout(cell: MatrixCell) {
     if (!this.scoreMode()) return null;
-    const residues = this.residues();
+    const residues = this.matrixResidues();
     const row = residues[cell.row]?.chain;
     const col = residues[cell.col]?.chain;
     if (row === undefined || col === undefined) return null;
@@ -751,7 +787,7 @@ export class PaeMatrixComponent implements OnDestroy {
       };
     }
     const atomSpan = (index: number) => {
-      const residue = this.residues()[index];
+      const residue = this.matrixResidues()[index];
       return residue?.atom
         ? this.residueLookup().get(formatResidueToken(residue))
         : undefined;
@@ -819,9 +855,16 @@ export class PaeMatrixComponent implements OnDestroy {
   }
 
   private emitRegionSelection(region: PaeRegion, shift = false): void {
+    const order = this.tokenOrder();
+    if (!order) return;
     const selection = this.selectionFor(region, shift);
     this.localBoxes.set(selection);
-    this.selectionChange.emit([...selection.indices]);
+    this.selectionChange.emit(
+      [...selection.indices]
+        .filter((token) => token >= 0 && token < order.length)
+        .map((token) => order[token])
+        .sort((a, b) => a - b)
+    );
   }
 
   private keyStep(

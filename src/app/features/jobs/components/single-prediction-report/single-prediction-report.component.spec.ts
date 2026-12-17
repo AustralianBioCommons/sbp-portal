@@ -135,7 +135,7 @@ const chainPtmFile: ResultFileRef = {
   category: "stats_csv",
 };
 
-const MSA_TSV = "1\t2\t3\n1\t21\t3\n";
+const MSA_TSV = "17\t5\t9\n17\t21\t9\n";
 const IPSAE_TSV = "\t0\r\nA:B\t0.2000\r\nA:C\t0.8000\r\n";
 const CHAIN_IPTM_TSV = "\t0\r\nA:B\t0.6000\r\n";
 
@@ -201,6 +201,91 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.structureArtifact()?.key).toBe(STRUCTURE_KEY);
     expect(component.structureArtifact()?.format).toBe("mmcif");
     expect(component.paeArtifact()?.key).toBe(PAE_KEY);
+  });
+
+  for (const { topRank, confidence } of [
+    { topRank: 0, confidence: "0\t0.42\n1\t0.91" },
+    { topRank: 1, confidence: "1\t0.42\n2\t0.91" },
+    { topRank: undefined, confidence: "0.42" },
+    { topRank: undefined, confidence: null },
+  ]) {
+    it(`checks ColabFold PAE when the confidence rank is ${confidence === null ? "missing" : (topRank ?? "unknown")}`, () => {
+      const modelKey = "run-1/colabfold/top_ranked_structures/sample.pdb";
+      const paeKey = "run-1/colabfold/sample/paes/sample_1_pae.tsv";
+      const ptmKey = "run-1/colabfold/sample/sample_ptm.tsv";
+      const ptm = new Subject<string>();
+      resultsService.getResultFileText.and.callFake((_runId, key) => {
+        if (key === ptmKey) return ptm;
+        return of(key === paeKey ? PAE_TSV : STRUCTURE_TEXT);
+      });
+      render([
+        { ...files[0], key: modelKey, label: "sample.pdb" },
+        { ...files[1], key: paeKey, label: "sample_1_pae.tsv" },
+        ...(confidence === null ? [] : [{ ...scoreFiles[0], key: ptmKey }]),
+      ]);
+
+      expect(component.paeLoading()).toBe(confidence !== null);
+      expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
+        "run-1",
+        paeKey
+      );
+
+      if (confidence !== null) {
+        ptm.next(confidence);
+        ptm.complete();
+        fixture.detectChanges();
+      }
+
+      expect(component.paeLoading()).toBeFalse();
+      expect(component.paeMatrix()?.size ?? null).toBe(
+        topRank === 1 ? 3 : null
+      );
+      expect(component.scores().map(({ value }) => value)).toEqual(
+        topRank === undefined ? [] : ["0.42"]
+      );
+      if (topRank !== 1) {
+        expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
+          "run-1",
+          paeKey
+        );
+        expect(component.paeError()).toContain("displayed model");
+      }
+    });
+  }
+
+  it("uses the pTM rank for the other scores when no PAE was published", () => {
+    const model = {
+      ...files[0],
+      key: "run-1/colabfold/top_ranked_structures/sample.pdb",
+      label: "sample.pdb",
+      url: "https://s3.test/sample.pdb",
+    };
+    const ptm = {
+      ...scoreFiles[0],
+      key: "run-1/colabfold/sample/sample_ptm.tsv",
+    };
+    const iptm = {
+      ...scoreFiles[1],
+      key: "run-1/colabfold/sample/sample_iptm.tsv",
+    };
+    const confidence = new Subject<string>();
+    resultsService.getResultFileText.and.callFake((_runId, key) => {
+      if (key === ptm.key) return confidence;
+      return of(key === iptm.key ? "1\t0.91" : STRUCTURE_TEXT);
+    });
+    render([model, ptm, iptm]);
+
+    expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
+      "run-1",
+      iptm.key
+    );
+    confidence.next("0\t0.42\n1\t0.7");
+    confidence.complete();
+    fixture.detectChanges();
+
+    expect(
+      component.scores().map(({ label, value }) => [label, value])
+    ).toEqual([["pTM", "0.42"]]);
   });
 
   it("loads both artifacts through the API using their object keys", () => {
@@ -500,13 +585,14 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.msaError()).toBeNull();
   });
 
-  it("arranges chain pairs as a matrix, leaving unlisted directions blank", () => {
+  it("shows the legacy maximum ipSAE in both orientations", () => {
     render([...files, ipsaeFile]);
 
     const matrix = component.ipsaeMatrix();
     expect(matrix.chains).toEqual(["A", "B", "C"]);
     expect(matrix.rows[0]).toEqual([null, 0.2, 0.8]);
-    expect(matrix.rows[1][0]).toBeNull();
+    expect(matrix.rows[1][0]).toBe(0.2);
+    expect(matrix.rows[2][0]).toBe(0.8);
   });
 
   it("builds the chainwise ipTM matrix alongside ipSAE", () => {
@@ -515,6 +601,7 @@ describe("SinglePredictionReportComponent", () => {
     expect(component.hasIpsaeMatrix()).toBeTrue();
     expect(component.hasChainIptmMatrix()).toBeTrue();
     expect(component.chainIptmMatrix().rows[0]).toEqual([null, 0.6]);
+    expect(component.chainIptmMatrix().rows[1][0]).toBeNull();
   });
 
   it("waits for PAE and the residue index before showing fallback tables", () => {
@@ -677,11 +764,11 @@ describe("SinglePredictionReportComponent", () => {
     await renderViewer();
     const viewer = viewerStub();
     viewer.residueIndexDetected.emit([
-      { chain: "A", seq: 8, protein: true },
-      { chain: "A", seq: 9, protein: true },
+      { chain: "A", seq: 8, code: "V", protein: true },
+      { chain: "A", seq: 9, code: "G", protein: true },
       { chain: "B", seq: 1, atom: "FE" },
       { chain: "C", seq: 1, code: "U", protein: false },
-      { chain: "D", seq: 3, protein: true },
+      { chain: "D", seq: 3, code: "L", protein: true },
     ]);
     viewer.chainColorsDetected.emit(
       new Map([
@@ -703,6 +790,71 @@ describe("SinglePredictionReportComponent", () => {
     expect(parseFloat(bands[1].style.width)).toBeCloseTo(100 / 3);
     expect(bands[0].style.backgroundColor).toBe("rgb(252, 211, 77)");
     expect(bands[1].style.backgroundColor).toBe("rgb(49, 46, 129)");
+  });
+
+  it("displays and selects verified legacy ColabFold protein copies", async () => {
+    const key = "run-1/colabfold/sample/sample_colabfold_msa.tsv";
+    resultsService.getResultFileText
+      .withArgs("run-1", key)
+      .and.returnValue(of(MSA_TSV));
+    render([
+      {
+        ...files[0],
+        key: "run-1/colabfold/top_ranked_structures/sample.pdb",
+        label: "sample.pdb",
+        url: "https://s3.test/sample.pdb",
+      },
+      {
+        ...msaFile,
+        key,
+        label: "sample_colabfold_msa.tsv",
+        url: "https://s3.test/sample_colabfold_msa.tsv",
+      },
+    ]);
+    await renderViewer();
+    await revealMsa();
+
+    const viewer = viewerStub();
+    const proteins = [
+      { chain: "A", seq: 1, code: "V", protein: true },
+      { chain: "A", seq: 2, code: "G", protein: true },
+      { chain: "B", seq: 1, code: "L", protein: true },
+      { chain: "C", seq: 1, code: "V", protein: true },
+      { chain: "C", seq: 2, code: "G", protein: true },
+    ];
+    viewer.residueIndexDetected.emit([
+      ...proteins,
+      { chain: "D", seq: 1, code: "R", protein: true },
+    ]);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('[aria-label="MSA protein chains"]')).toBeNull();
+    expect(component.msaCoverage()?.query).toBe("VGL");
+
+    viewer.residueIndexDetected.emit([
+      ...proteins,
+      { chain: "D", seq: 1, code: "L", protein: true },
+    ]);
+    fixture.detectChanges();
+    expect(component.msaCoverage()?.query).toBe("VGLVGL");
+    expect(component.msaCoverage()?.totalSequences).toBe(2);
+    expect(Array.from(component.msaCoverage()!.perPosition)).toEqual([
+      2, 1, 2, 2, 1, 2,
+    ]);
+    const bands = host.querySelectorAll<HTMLLIElement>(
+      '[aria-label="MSA protein chains"] li'
+    );
+    expect(Array.from(bands, (band) => band.title)).toEqual([
+      "Chain A, positions 1–2",
+      "Chain B, position 3",
+      "Chain C, positions 4–5",
+      "Chain D, position 6",
+    ]);
+    const chart = host.querySelector<HTMLElement>('[role="slider"]')!;
+    chart.dispatchEvent(new KeyboardEvent("keydown", { key: "End" }));
+    chart.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    fixture.detectChanges();
+    expect(viewer.selectionRequest()?.tokens).toBe("D1");
   });
 
   it("links protein-only alignment columns across intervening ligand and RNA chains", async () => {
@@ -1043,9 +1195,9 @@ describe("SinglePredictionReportComponent", () => {
 
     // A second PAE artifact supersedes the first before it answers.
     const nextPae: ResultFileRef = {
-      label: "sample_1_pae.tsv",
-      key: "run-1/boltz/sample/paes/sample_1_pae.tsv",
-      url: "https://s3.test/sample_1_pae.tsv?sig=1",
+      label: "sample_pae_0.tsv",
+      key: "run-1/boltz/sample/paes/sample_pae_0.tsv",
+      url: "https://s3.test/sample_pae_0.tsv?sig=1",
       category: "stats_csv",
     };
     resultsService.getResultFileText.and.callFake((_runId, key) =>

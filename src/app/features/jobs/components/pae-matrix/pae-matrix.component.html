@@ -24,9 +24,8 @@
       <p
         class="rounded border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800"
       >
-        The structure accounts for {{ residues().length }} positions but the
-        matrix covers {{ size() }}, so labels may be offset and
-        cross-highlighting is turned off.
+        The {{ size() }} PAE positions could not be mapped to the structure.
+        Cross-highlighting is unavailable.
       </p>
     }
 
@@ -140,13 +139,18 @@
                   <div class="text-xs text-gray-600">{{ score.chains }}</div>
                   <div class="text-xs text-gray-600 tabular-nums">
                     PAE {{ tooltipValue()!.toFixed(2) }} Å
+                    @if (activeTooltip(); as cell) {
+                      (aligned {{ residueLabel(cell.row) }}, scored
+                      {{ residueLabel(cell.col) }})
+                    }
                   </div>
                 } @else if (activeTooltip(); as cell) {
                   <div class="text-sm font-semibold text-gray-900 tabular-nums">
                     {{ tooltipValue()!.toFixed(2) }} Å
                   </div>
                   <div class="text-xs text-gray-600">
-                    {{ residueLabel(cell.row) }} ↔ {{ residueLabel(cell.col) }}
+                    Aligned {{ residueLabel(cell.row) }}, scored
+                    {{ residueLabel(cell.col) }}
                   </div>
                 }
               </div>
