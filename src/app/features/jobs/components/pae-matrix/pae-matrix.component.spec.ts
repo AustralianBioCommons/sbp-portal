@@ -128,7 +128,7 @@ describe("PaeMatrixComponent", () => {
       new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true })
     );
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 0,
       colStart: 0,
@@ -147,7 +147,7 @@ describe("PaeMatrixComponent", () => {
     component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
 
     shift("ArrowLeft");
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 0,
       colStart: 1,
@@ -156,7 +156,7 @@ describe("PaeMatrixComponent", () => {
 
     // The anchor stays at column 2, so coming back collapses onto it.
     shift("ArrowRight");
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 0,
       colStart: 2,
@@ -179,7 +179,7 @@ describe("PaeMatrixComponent", () => {
     shift("ArrowDown");
     shift("ArrowDown");
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 2,
       rowEnd: 3,
       colStart: 2,
@@ -195,7 +195,7 @@ describe("PaeMatrixComponent", () => {
       new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true })
     );
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 1,
       rowEnd: 1,
       colStart: 0,
@@ -216,7 +216,7 @@ describe("PaeMatrixComponent", () => {
       new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true })
     );
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 1,
       colStart: 1,
@@ -240,26 +240,22 @@ describe("PaeMatrixComponent", () => {
     const emitted: number[][] = [];
     component.selectionChange.subscribe((indices) => emitted.push(indices));
 
-    component.region.set({
-      rowStart: 0,
-      rowEnd: 1,
-      colStart: 0,
-      colEnd: 1,
-    });
+    component.cursor.set({ row: 0, col: 1 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
     component.onKeyDown(new KeyboardEvent("keydown", { key: "Escape" }));
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(emitted[emitted.length - 1]).toEqual([]);
   });
 
-  it("keeps a local selection while the external highlight is still empty", () => {
+  it("keeps a local selection when the report republishes the same empty selection", () => {
     component.cursor.set({ row: 0, col: 1 });
     component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
 
-    // The highlight only catches up after a round trip through the 3D viewer.
+    fixture.componentRef.setInput("highlightedIndices", []);
     fixture.detectChanges();
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 0,
       colStart: 1,
@@ -268,29 +264,25 @@ describe("PaeMatrixComponent", () => {
   });
 
   it("drops a stale region when the external highlight no longer covers it", () => {
-    component.region.set({
-      rowStart: 0,
-      rowEnd: 1,
-      colStart: 0,
-      colEnd: 1,
-    });
+    component.cursor.set({ row: 0, col: 1 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
     fixture.componentRef.setInput("highlightedIndices", [3]);
     fixture.detectChanges();
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 3, rowEnd: 3, colStart: 3, colEnd: 3 },
+    ]);
   });
 
-  it("keeps a region the external highlight still covers", () => {
-    component.region.set({
-      rowStart: 0,
-      rowEnd: 0,
-      colStart: 1,
-      colEnd: 1,
-    });
+  it("keeps the off-diagonal box when the report echoes the selection", () => {
+    component.cursor.set({ row: 0, col: 1 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
     fixture.componentRef.setInput("highlightedIndices", [0, 1]);
     fixture.detectChanges();
 
-    expect(component.region()).not.toBeNull();
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 0, rowEnd: 0, colStart: 1, colEnd: 1 },
+    ]);
   });
 
   it("describes the matrix for assistive technology", () => {
@@ -423,8 +415,14 @@ describe("PaeMatrixComponent", () => {
     expect(text).toContain("Bad matrix");
   });
 
-  const pointerAt = (type: string, x: number, y: number): PointerEvent => {
-    const event = new PointerEvent(type, { pointerId: 1 });
+  const pointerAt = (
+    type: string,
+    x: number,
+    y: number,
+    shiftKey = false,
+    pointerId = 1
+  ): PointerEvent => {
+    const event = new PointerEvent(type, { pointerId, shiftKey });
     const { left, top } = surface().getBoundingClientRect();
     Object.defineProperties(event, {
       clientX: { value: left + x },
@@ -504,8 +502,8 @@ describe("PaeMatrixComponent", () => {
     });
 
     component.onPointerDown(pointerAt("pointerdown", 15, y));
-    component.onPointerUp();
-    expect(component.region()).toEqual({
+    component.onPointerUp(pointerAt("pointerup", 15, y));
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 39,
       rowEnd: 39,
       colStart: 0,
@@ -538,7 +536,7 @@ describe("PaeMatrixComponent", () => {
     component.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowDown" }));
     expect(component.announcement()).toContain("pTM 0.8300");
     component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 2,
       rowEnd: 3,
       colStart: 2,
@@ -559,9 +557,9 @@ describe("PaeMatrixComponent", () => {
     const to = cellCentre(0, 2);
     component.onPointerDown(pointerAt("pointerdown", from.x, from.y));
     component.onPointerMove(pointerAt("pointermove", to.x, to.y));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", to.x, to.y));
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 1,
       colStart: 0,
@@ -579,9 +577,9 @@ describe("PaeMatrixComponent", () => {
     const { x, y } = cellCentre(0, 2);
     component.onPointerDown(pointerAt("pointerdown", x, y));
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", x, y));
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(emitted).toEqual([[]]);
   });
 
@@ -630,7 +628,13 @@ describe("PaeMatrixComponent", () => {
           clientY: bounds.top + 8,
         })
       );
-      surface().dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+      surface().dispatchEvent(
+        new PointerEvent("pointerup", {
+          pointerId: 1,
+          clientX: bounds.right - 8,
+          clientY: bounds.top + 8,
+        })
+      );
       fixture.detectChanges();
       await new Promise(requestAnimationFrame);
 
@@ -661,15 +665,32 @@ describe("PaeMatrixComponent", () => {
     const to = cellCentre(2, 1);
     component.onPointerDown(pointerAt("pointerdown", from.x, from.y));
     component.onPointerMove(pointerAt("pointermove", to.x, to.y));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", to.x, to.y));
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 0,
       rowEnd: 2,
       colStart: 0,
       colEnd: 1,
     });
     expect(emitted).toEqual([[0, 1, 2]]);
+  });
+
+  it("finishes a drag at the active pointer's release position", async () => {
+    await readyCanvas();
+    const emit = spyOn(component.selectionChange, "emit");
+    const start = cellCentre(0, 0);
+    const end = cellCentre(0, 2);
+    component.onPointerDown(pointerAt("pointerdown", start.x, start.y));
+
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y, false, 2));
+    expect(emit).not.toHaveBeenCalled();
+
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y));
+    expect(emit).toHaveBeenCalledOnceWith([0, 1, 2]);
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 0, rowEnd: 0, colStart: 0, colEnd: 2 },
+    ]);
   });
 
   it("normalises a drag made upwards and to the left", async () => {
@@ -679,9 +700,9 @@ describe("PaeMatrixComponent", () => {
 
     component.onPointerDown(pointerAt("pointerdown", from.x, from.y));
     component.onPointerMove(pointerAt("pointermove", to.x, to.y));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", to.x, to.y));
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 1,
       rowEnd: 3,
       colStart: 2,
@@ -696,9 +717,9 @@ describe("PaeMatrixComponent", () => {
 
     component.onPointerDown(pointerAt("pointerdown", from.x, from.y));
     component.onPointerMove(pointerAt("pointermove", side * 2, side * 2));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", side * 2, side * 2));
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 1,
       rowEnd: 3,
       colStart: 1,
@@ -718,7 +739,7 @@ describe("PaeMatrixComponent", () => {
     const end = cellCentre(to.row, to.col);
     component.onPointerDown(pointerAt("pointerdown", start.x, start.y));
     component.onPointerMove(pointerAt("pointermove", end.x, end.y));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y));
     fixture.detectChanges();
   };
 
@@ -732,7 +753,7 @@ describe("PaeMatrixComponent", () => {
     clearHandle()!.click();
     fixture.detectChanges();
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(emitted[emitted.length - 1]).toEqual([]);
     expect(clearHandle()).toBeNull();
   });
@@ -754,38 +775,37 @@ describe("PaeMatrixComponent", () => {
     fixture.detectChanges();
     expect(clearHandle()).toBeNull();
 
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y));
     fixture.detectChanges();
     expect(clearHandle()).not.toBeNull();
   });
 
-  it("does not select on a click that never moves", async () => {
+  it("selects both residues in a clicked cell and Shift-click updates the shared selection", async () => {
     await readyCanvas();
     const emitted: number[][] = [];
-    component.selectionChange.subscribe((indices) => emitted.push(indices));
-    const at = cellCentre(1, 1);
+    component.selectionChange.subscribe((indices) => {
+      emitted.push(indices);
+      fixture.componentRef.setInput("highlightedIndices", indices);
+      fixture.detectChanges();
+    });
+    const click = (row: number, col: number, shift = false) => {
+      const { x, y } = cellCentre(row, col);
+      component.onPointerDown(pointerAt("pointerdown", x, y, shift));
+      component.onPointerUp(pointerAt("pointerup", x, y));
+    };
+    click(0, 2);
+    click(3, 3, true);
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 0, rowEnd: 0, colStart: 2, colEnd: 2 },
+      { rowStart: 3, rowEnd: 3, colStart: 3, colEnd: 3 },
+    ]);
+    click(0, 2, true);
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 3, rowEnd: 3, colStart: 3, colEnd: 3 },
+    ]);
+    click(1, 1);
 
-    component.onPointerDown(pointerAt("pointerdown", at.x, at.y));
-    component.onPointerMove(pointerAt("pointermove", at.x, at.y));
-    component.onPointerUp();
-    fixture.detectChanges();
-
-    expect(component.region()).toBeNull();
-    expect(emitted).toEqual([]);
-    expect(clearHandle()).toBeNull();
-  });
-
-  it("leaves an existing block alone when clicked without dragging", async () => {
-    await readyCanvas();
-    await dragBlock({ row: 0, col: 0 }, { row: 2, col: 2 });
-    const selected = component.region();
-
-    const at = cellCentre(3, 3);
-    component.onPointerDown(pointerAt("pointerdown", at.x, at.y));
-    component.onPointerUp();
-    fixture.detectChanges();
-
-    expect(component.region()).toEqual(selected);
+    expect(emitted).toEqual([[0, 2], [0, 2, 3], [3], [1]]);
   });
 
   it("sits the handle on the block's top-right corner", async () => {
@@ -793,7 +813,7 @@ describe("PaeMatrixComponent", () => {
     const padding = component.padding();
     const cell = component.plotRect().side / matrix.size;
 
-    component.region.set({ rowStart: 1, rowEnd: 2, colStart: 1, colEnd: 2 });
+    await dragBlock({ row: 1, col: 1 }, { row: 2, col: 2 });
 
     expect(component.selectionHandle()).toEqual({
       x: padding.left + 3 * cell,
@@ -801,12 +821,142 @@ describe("PaeMatrixComponent", () => {
     });
   });
 
+  it("keeps off-diagonal boxes when Shift-dragging and anchors to the rightmost one", async () => {
+    await readyCanvas();
+    await dragBlock({ row: 1, col: 2 }, { row: 2, col: 2 });
+    const right = { rowStart: 1, rowEnd: 2, colStart: 2, colEnd: 2 };
+    const lower = cellCentre(3, 0);
+    const start = () =>
+      component.onPointerDown(pointerAt("pointerdown", lower.x, lower.y, true));
+    start();
+    component.onPointerMove(pointerAt("pointermove", lower.x, lower.y));
+    expect(component.selectionBoxes()).toEqual([
+      right,
+      { rowStart: 3, rowEnd: 3, colStart: 0, colEnd: 0 },
+    ]);
+    component.onPointerCancel();
+    expect(component.selectionBoxes()).toEqual([right]);
+
+    start();
+    component.onPointerUp(pointerAt("pointerup", lower.x, lower.y));
+    const { left, top, side } = component.plotRect();
+    const cell = side / matrix.size;
+    expect(component.selectionHandle()).toEqual({
+      x: left + 3 * cell,
+      y: top + cell,
+    });
+
+    component.cursor.set({ row: 2, col: 2 });
+    component.onKeyDown(
+      new KeyboardEvent("keydown", { key: "Enter", shiftKey: true })
+    );
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 3, rowEnd: 3, colStart: 0, colEnd: 0 },
+      { rowStart: 1, rowEnd: 1, colStart: 1, colEnd: 1 },
+    ]);
+
+    fixture.componentRef.setInput("highlightedIndices", [0, 2]);
+    fixture.detectChanges();
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 0, rowEnd: 0, colStart: 0, colEnd: 0 },
+      { rowStart: 2, rowEnd: 2, colStart: 2, colEnd: 2 },
+    ]);
+  });
+
+  it("previews a Shift-drag removal and restores the selection if capture is lost", async () => {
+    await readyCanvas();
+    await dragBlock({ row: 0, col: 2 }, { row: 1, col: 2 });
+    const original = component.selectionBoxes();
+    const emitted: number[][] = [];
+    component.selectionChange.subscribe((indices) => emitted.push(indices));
+    const start = cellCentre(0, 0);
+    const end = cellCentre(1, 0);
+    const pointerDown = () =>
+      component.onPointerDown(pointerAt("pointerdown", start.x, start.y, true));
+
+    pointerDown();
+    component.onPointerMove(pointerAt("pointermove", end.x, end.y));
+    const preview = [{ rowStart: 2, rowEnd: 2, colStart: 2, colEnd: 2 }];
+    expect(component.selectionBoxes()).toEqual(preview);
+    surface().dispatchEvent(
+      new PointerEvent("lostpointercapture", { pointerId: 1 })
+    );
+    expect(component.selectionBoxes()).toEqual(original);
+    expect(emitted).toEqual([]);
+
+    pointerDown();
+    component.onPointerMove(pointerAt("pointermove", end.x, end.y));
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y));
+    expect(component.selectionBoxes()).toEqual(preview);
+    expect(emitted).toEqual([[2]]);
+  });
+
+  it("keeps a new shared selection if it arrives during a PAE drag", async () => {
+    await readyCanvas();
+    await dragBlock({ row: 0, col: 1 }, { row: 0, col: 2 });
+    const emit = spyOn(component.selectionChange, "emit");
+    const start = cellCentre(1, 1);
+    const end = cellCentre(2, 2);
+    component.onPointerDown(pointerAt("pointerdown", start.x, start.y, true));
+    component.onPointerMove(pointerAt("pointermove", end.x, end.y));
+
+    fixture.componentRef.setInput("highlightedIndices", [3]);
+    fixture.detectChanges();
+    component.onPointerUp(pointerAt("pointerup", end.x, end.y));
+
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 3, rowEnd: 3, colStart: 3, colEnd: 3 },
+    ]);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("outlines separate shared ranges and clears them from the rightmost box's corner", async () => {
+    const canvas = await readyCanvas();
+    fixture.componentRef.setInput("highlightedIndices", [2, 0]);
+    fixture.detectChanges();
+    await new Promise(requestAnimationFrame);
+
+    const { left, top, side } = component.plotRect();
+    const cell = side / matrix.size;
+    const ratio = canvas.width / parseFloat(canvas.style.width);
+    const ctx = canvas.getContext("2d")!;
+    const hasOrangeTopEdge = (row: number, col: number) => {
+      const x = Math.floor((left + (col + 0.5) * cell) * ratio);
+      const y = Math.ceil((top + row * cell) * ratio);
+      const [r, g, b] = ctx.getImageData(x, y, 1, 1).data;
+      return r > 200 && r > g && g > b;
+    };
+    expect(hasOrangeTopEdge(0, 0)).toBeTrue();
+    expect(hasOrangeTopEdge(2, 2)).toBeTrue();
+    expect(hasOrangeTopEdge(1, 1)).toBeFalse();
+
+    const buttons = (
+      fixture.nativeElement as HTMLElement
+    ).querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Clear selection"]'
+    );
+    expect(buttons.length).toBe(1);
+    const button = buttons[0];
+    expect(parseFloat(button.style.left)).toBeCloseTo(left + 3 * cell);
+    expect(parseFloat(button.style.top)).toBeCloseTo(top + 2 * cell);
+
+    component.selectionChange.subscribe((indices) =>
+      fixture.componentRef.setInput("highlightedIndices", indices)
+    );
+    button.focus();
+    button.click();
+    fixture.detectChanges();
+    expect(component.highlightedIndices()).toEqual([]);
+    expect(clearHandle()).toBeNull();
+    expect(document.activeElement).toBe(surface());
+  });
+
   it("keeps the handle over the plot for a block on the edge", async () => {
     await readyCanvas();
     const padding = component.padding();
     const side = component.plotRect().side;
 
-    component.region.set({ rowStart: 0, rowEnd: 1, colStart: 2, colEnd: 3 });
+    await dragBlock({ row: 0, col: 2 }, { row: 1, col: 3 });
     const handle = component.selectionHandle()!;
 
     expect(handle.x).toBeLessThan(padding.left + side);
@@ -824,7 +974,7 @@ describe("PaeMatrixComponent", () => {
     expect(component.tooltip()).toEqual(
       jasmine.objectContaining({ row: 2, col: 3 })
     );
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(emitted).toEqual([]);
   });
 
@@ -851,7 +1001,7 @@ describe("PaeMatrixComponent", () => {
     const { x, y } = cellCentre(0, 2);
     component.onPointerMove(pointerAt("pointermove", x, y));
     component.onPointerDown(pointerAt("pointerdown", x, y));
-    component.onPointerUp();
+    component.onPointerUp(pointerAt("pointerup", x, y));
     fixture.detectChanges();
     expect(component.tooltipScore()?.text).toBe("ipTM 0.6000");
 
@@ -862,7 +1012,7 @@ describe("PaeMatrixComponent", () => {
     );
 
     expect(component.activeTooltip()).toBeNull();
-    expect(component.region()).not.toBeNull();
+    expect(component.selectionBoxes().length).toBe(1);
   });
 
   it("ignores a pointer outside the plot", async () => {
@@ -870,7 +1020,7 @@ describe("PaeMatrixComponent", () => {
     component.onPointerMove(pointerAt("pointermove", -5, -5));
 
     expect(component.tooltip()).toBeNull();
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
   });
 
   it("ignores pointer input without a residue index", async () => {
@@ -881,7 +1031,7 @@ describe("PaeMatrixComponent", () => {
     component.onPointerDown(pointerAt("pointerdown", 10, 10));
     component.onPointerMove(pointerAt("pointermove", 20, 20));
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(component.tooltip()).toBeNull();
   });
 
@@ -898,7 +1048,7 @@ describe("PaeMatrixComponent", () => {
     component.onPointerMove(pointerAt("pointermove", at.x, at.y));
     component.onKeyDown(new KeyboardEvent("keydown", { key: "ArrowDown" }));
 
-    expect(component.region()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
     expect(component.tooltip()).toBeNull();
     expect(component.cursor()).toBeNull();
   });
@@ -932,20 +1082,45 @@ describe("PaeMatrixComponent", () => {
     expect(component.tooltipPlacement()).toBeNull();
   });
 
-  it("spans the 3D viewer's selection with a single box", () => {
+  it("leaves gaps between noncontiguous external selections", () => {
     fixture.componentRef.setInput("highlightedIndices", [1, 3, 99]);
     fixture.detectChanges();
 
-    expect(component.highlightBounds()).toEqual({
-      rowStart: 1,
-      rowEnd: 3,
-      colStart: 1,
-      colEnd: 3,
-    });
+    expect(component.selectionBoxes().length).toBe(2);
+    expect(component.highlightBands()).toEqual([
+      { start: 1, end: 1 },
+      { start: 3, end: 3 },
+    ]);
 
     fixture.componentRef.setInput("highlightedIndices", [99]);
     fixture.detectChanges();
-    expect(component.highlightBounds()).toBeNull();
+    expect(component.selectionBoxes()).toEqual([]);
+  });
+
+  it("keeps separate whole-chain boxes when switching between PAE and chain scores", () => {
+    fixture.componentRef.setInput("chainIptm", [{ pair: "A:B", value: 0.6 }]);
+    fixture.componentRef.setInput("chainIpsae", [{ pair: "A:B", value: 0.5 }]);
+    fixture.detectChanges();
+    component.setMode("ipTM");
+    component.cursor.set({ row: 2, col: 2 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    component.cursor.set({ row: 0, col: 0 });
+    component.onKeyDown(
+      new KeyboardEvent("keydown", { key: "Enter", shiftKey: true })
+    );
+
+    for (const mode of ["PAE", "ipTM", "ipSAE"] as const) {
+      component.setMode(mode);
+      expect(component.selectionBoxes()).toEqual([
+        { rowStart: 2, rowEnd: 3, colStart: 2, colEnd: 3 },
+        { rowStart: 0, rowEnd: 1, colStart: 0, colEnd: 1 },
+      ]);
+    }
+    fixture.componentRef.setInput("highlightedIndices", [0, 2, 3]);
+    fixture.detectChanges();
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 2, rowEnd: 3, colStart: 2, colEnd: 3 },
+    ]);
   });
 
   it("shades the selected PAE rows and columns and outlines their intersection", async () => {
@@ -1079,7 +1254,7 @@ describe("PaeMatrixComponent", () => {
       new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true })
     );
 
-    expect(component.region()).toEqual({
+    expect(component.selectionBoxes()[0]).toEqual({
       rowStart: 2,
       rowEnd: 3,
       colStart: 2,
@@ -1103,17 +1278,16 @@ describe("PaeMatrixComponent", () => {
     expect(component.announcement()).toBe("");
   });
 
-  it("keeps a region across a highlight change that still covers it", () => {
-    const region = { rowStart: 0, rowEnd: 0, colStart: 0, colEnd: 0 };
-    component.region.set(region);
-
-    // Same size, different membership — both still cover cell 0,0.
-    fixture.componentRef.setInput("highlightedIndices", [0, 1]);
-    fixture.detectChanges();
+  it("shows a larger external selection even when it includes the old block", () => {
+    component.cursor.set({ row: 0, col: 0 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
     fixture.componentRef.setInput("highlightedIndices", [0, 2]);
     fixture.detectChanges();
 
-    expect(component.region()).toEqual(region);
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 0, rowEnd: 0, colStart: 0, colEnd: 0 },
+      { rowStart: 2, rowEnd: 2, colStart: 2, colEnd: 2 },
+    ]);
   });
 
   it("draws no chain separators for a single-chain matrix", async () => {
@@ -1131,7 +1305,6 @@ describe("PaeMatrixComponent", () => {
     const canvas = await readyCanvas();
     component.onFocus();
     component.cursor.set({ row: 1, col: 1 });
-    component.region.set(null);
     for (let attempt = 0; attempt < 5; attempt++) {
       fixture.detectChanges();
       await new Promise(requestAnimationFrame);

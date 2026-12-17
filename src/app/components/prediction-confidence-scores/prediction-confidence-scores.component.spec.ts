@@ -21,8 +21,9 @@ describe("PredictionConfidenceScoresComponent", () => {
 
     const element: HTMLElement = fixture.nativeElement;
     const labels = () =>
-      Array.from(element.querySelectorAll("span")).map((span) =>
-        span.textContent?.trim()
+      Array.from(
+        element.querySelectorAll('[role="group"] > div > span'),
+        (span) => span.textContent?.trim()
       );
 
     expect(labels()).toEqual(["ipTM = 0.91", "pTM = 0.88"]);

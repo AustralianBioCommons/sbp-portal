@@ -32,6 +32,11 @@ export interface PaeMatrix {
 export interface ResidueRef {
   chain: string;
   seq: number;
+  /** Display code and MSA eligibility from the structure hierarchy. */
+  code?: string;
+  /** Component name from the structure, e.g. VAL or MSE. */
+  name?: string;
+  protein?: boolean;
   /** Atom name, set only for ligand tokens. */
   atom?: string;
 }
@@ -726,7 +731,28 @@ export function buildResidueLookup(
  * selects whole residues, so every atom of a ligand shares one token.
  */
 export function formatResidueToken(residue: ResidueRef): string {
-  return `${residue.chain}${residue.seq}`;
+  // Keep A12 readable and distinguish chain A1, residue 2 from chain A, residue 12.
+  const chain = /^[A-Za-z]+$/.test(residue.chain)
+    ? residue.chain
+    : `${encodeURIComponent(residue.chain)}:`;
+  return `${chain}${residue.seq}`;
+}
+
+export function parseSelectionToken(token: string) {
+  const match = token.match(/^([A-Za-z]+|[^,:]*:)(-?\d+)(?:-\1(-?\d+))?$/);
+  if (!match) return null;
+  const resStart = Number(match[2]);
+  const resEnd = Number(match[3] ?? match[2]);
+  if (!Number.isSafeInteger(resStart) || !Number.isSafeInteger(resEnd))
+    return null;
+  try {
+    const chain = match[1].endsWith(":")
+      ? decodeURIComponent(match[1].slice(0, -1))
+      : match[1];
+    return { chain, resStart, resEnd };
+  } catch {
+    return null;
+  }
 }
 
 /** How a token reads on screen. Ligand atoms share a seq, so they use their name. */
@@ -734,6 +760,32 @@ export function formatTokenLabel(residue: ResidueRef): string {
   return residue.atom
     ? `${residue.chain}:${residue.atom}`
     : `${residue.chain}${residue.seq}`;
+}
+
+/** Shift removes a fully selected range and adds a partially selected one. */
+export function updateResidueSelection(
+  current: readonly number[],
+  indices: readonly number[],
+  shift: boolean
+): number[] {
+  const selected = new Set(shift ? current : []);
+  const remove = shift && indices.every((index) => selected.has(index));
+  for (const index of indices) {
+    if (remove) selected.delete(index);
+    else selected.add(index);
+  }
+  return [...selected].sort((a, b) => a - b);
+}
+
+/** Contiguous display bands, keeping the gaps in a disjoint selection visible. */
+export function selectionBands(indices: Iterable<number>) {
+  const bands: { start: number; end: number }[] = [];
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const last = bands[bands.length - 1];
+    if (last && index === last.end + 1) last.end = index;
+    else bands.push({ start: index, end: index });
+  }
+  return bands;
 }
 
 /** Group an ordered residue list into contiguous per-chain segments. */
@@ -753,88 +805,39 @@ export function buildChainSegments(
   return segments;
 }
 
+/** Group selected tokens by consecutive residue number, counting ligand atoms once. */
+export function selectedResidueRanges(
+  indices: readonly number[],
+  residues: readonly ResidueRef[]
+) {
+  const ranges: { first: ResidueRef; last: ResidueRef; count: number }[] = [];
+  for (const index of [...new Set(indices)].sort((a, b) => a - b)) {
+    const residue = residues[index];
+    if (!residue) continue;
+    const range = ranges.at(-1);
+    if (range && range.last.chain === residue.chain) {
+      if (range.last.seq === residue.seq) continue;
+      if (range.last.seq + 1 === residue.seq) {
+        range.last = residue;
+        range.count++;
+        continue;
+      }
+    }
+    ranges.push({ first: residue, last: residue, count: 1 });
+  }
+  return ranges;
+}
+
 /** Collapse sorted indices into `A12-A20` / `A56` tokens for the Mol* viewer. */
 export function residueIndicesToTokens(
   indices: readonly number[],
   residues: readonly ResidueRef[]
 ): string[] {
-  const tokens: string[] = [];
-  const sorted = [...new Set(indices)]
-    .filter((index) => index >= 0 && index < residues.length)
-    .sort((a, b) => a - b);
-
-  let runStart: ResidueRef | null = null;
-  let runEnd: ResidueRef | null = null;
-
-  const flush = () => {
-    if (!runStart || !runEnd) return;
-    tokens.push(
-      runStart.seq === runEnd.seq
-        ? formatResidueToken(runStart)
-        : `${formatResidueToken(runStart)}-${formatResidueToken(runEnd)}`
-    );
-    runStart = null;
-    runEnd = null;
-  };
-
-  for (const index of sorted) {
-    const residue = residues[index];
-    // A ligand's atoms all resolve to the same residue token, so repeats of the
-    // one already open are folded into it rather than emitted again.
-    if (
-      runEnd &&
-      runEnd.chain === residue.chain &&
-      runEnd.seq === residue.seq
-    ) {
-      continue;
-    }
-
-    const continues =
-      runEnd !== null &&
-      runEnd.chain === residue.chain &&
-      runEnd.seq + 1 === residue.seq;
-
-    if (continues) {
-      runEnd = residue;
-    } else {
-      flush();
-      runStart = residue;
-      runEnd = residue;
-    }
-  }
-  flush();
-
-  return tokens;
-}
-
-/** Parse the `A42,B11` / `A12-A14` token format the Mol* viewer emits. */
-export function tokensToResidueIndices(
-  tokenString: string,
-  lookup: ReadonlyMap<string, readonly number[]>
-): number[] {
-  const indices = new Set<number>();
-  const add = (key: string) => {
-    for (const index of lookup.get(key) ?? []) indices.add(index);
-  };
-
-  for (const token of tokenString.split(",")) {
-    const trimmed = token.trim();
-    if (!trimmed) continue;
-
-    const range = trimmed.match(/^([A-Za-z]+)(-?\d+)-([A-Za-z]+)(-?\d+)$/);
-    if (range && range[1] === range[3]) {
-      const from = parseInt(range[2], 10);
-      const to = parseInt(range[4], 10);
-      for (let seq = Math.min(from, to); seq <= Math.max(from, to); seq++) {
-        add(`${range[1]}${seq}`);
-      }
-      continue;
-    }
-
-    add(trimmed);
-  }
-
-  return [...indices].sort((a, b) => a - b);
+  return selectedResidueRanges(indices, residues).map(({ first, last }) =>
+    first === last
+      ? formatResidueToken(first)
+      : `${formatResidueToken(first)}-${formatResidueToken(last)}`
+  );
 }
 
 function basename(pathOrUrl: string): string {

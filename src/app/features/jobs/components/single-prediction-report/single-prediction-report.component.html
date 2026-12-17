@@ -31,18 +31,31 @@
       <div class="grid gap-12 lg:grid-cols-[3fr_2fr] lg:items-start">
         <!-- min-w-0 so the canvas cannot widen the column into a page scroll. -->
         <section class="min-w-0 space-y-2" aria-label="Predicted structure">
-          <div class="flex items-baseline justify-between gap-3">
-            <h2 class="shrink-0 text-sm font-semibold text-gray-900">
+          <div class="flex min-h-6 items-center gap-2">
+            <h2
+              #structureHeading
+              tabindex="-1"
+              class="shrink-0 text-sm font-semibold text-gray-900"
+            >
               Predicted structure
             </h2>
             <p
-              class="min-w-0 truncate text-right text-xs text-gray-600"
+              class="ml-auto min-w-0 truncate text-right text-xs text-gray-600"
               role="status"
               aria-label="Selected residues"
               [attr.title]="selectionReadout() || null"
             >
               {{ selectionReadout() }}
             </p>
+            @if (selectedIndices().length) {
+              <button
+                type="button"
+                class="min-h-6 shrink-0 text-xs font-medium text-sky-600 hover:text-sky-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+                (click)="selectResidues([]); structureHeading.focus()"
+              >
+                Clear selection
+              </button>
+            }
           </div>
 
           @if (structureError()) {
@@ -138,6 +151,7 @@
                     [enablePicking]="false"
                     [isolateSelection]="true"
                     hint=""
+                    (residuePicked)="onResiduePicked($event)"
                     (residueIndexDetected)="onResidueIndexDetected($event)"
                     (chainColorsDetected)="chainColors.set($event)"
                     (loadError)="onViewerLoadError()"
@@ -208,10 +222,99 @@
             [chainPtm]="chainPtmScores()"
             [highlightedIndices]="selectedIndices()"
             [errorMessage]="paeError()"
-            (selectionChange)="onMatrixSelectionChange($event)"
+            (selectionChange)="selectResidues($event)"
           ></app-pae-matrix>
         </section>
       </div>
+
+      @if (sequencePositions().length) {
+        <section class="min-w-0" aria-label="Sequence">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-sm font-semibold text-gray-900">Sequence</h2>
+            <button
+              type="button"
+              class="min-h-6 rounded-md border border-gray-300 bg-white px-2 text-xs font-medium text-gray-700 hover:bg-gray-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+              [attr.aria-controls]="'sequence-panel-' + runId()"
+              [attr.aria-expanded]="sequenceVisible()"
+              [attr.aria-label]="
+                sequenceVisible() ? 'Hide sequence' : 'Show sequence'
+              "
+              (click)="sequenceVisible.set(!sequenceVisible())"
+            >
+              {{ sequenceVisible() ? "Hide" : "Show" }}
+            </button>
+          </div>
+          <div [id]="'sequence-panel-' + runId()" [hidden]="!sequenceVisible()">
+            <p
+              [id]="'sequence-help-' + runId()"
+              class="my-2 text-xs text-gray-600"
+            >
+              Click or drag to select residues. Hold Shift to add or remove
+              them. Use Left and Right to move, Enter to select, Shift with
+              arrows to select a range, and Escape to clear.
+            </p>
+            <div
+              #picker="residueRange"
+              tabindex="0"
+              class="group/sequence space-y-1 rounded-lg border border-gray-200 bg-white p-3 focus-visible:outline-2 focus-visible:outline-sky-700"
+              role="listbox"
+              aria-label="Residue sequence"
+              aria-orientation="horizontal"
+              aria-multiselectable="true"
+              [attr.aria-describedby]="'sequence-help-' + runId()"
+              [attr.aria-activedescendant]="
+                'sequence-' + runId() + '-' + picker.cursor()
+              "
+              [appResidueRange]="sequencePositions()"
+              [positionAt]="sequencePositionAt"
+              [highlightedIndices]="selectedIndices()"
+              (selectionChange)="selectResidues($event)"
+            >
+              @for (group of sequenceChains(); track group.start) {
+                <div role="group" [attr.aria-label]="'Chain ' + group.chain">
+                  <span
+                    aria-hidden="true"
+                    class="inline-block rounded-sm px-1.5 py-0.5 text-xs font-semibold"
+                    [style.background-color]="group.color"
+                    [style.color]="group.ink"
+                  >
+                    Chain {{ group.chain }}
+                  </span>
+                  <div
+                    role="presentation"
+                    class="flex flex-wrap font-mono text-sm"
+                  >
+                    @for (residue of group.residues; track $index) {
+                      @let position = group.start + $index;
+                      @let label =
+                        residue.chain +
+                        ":" +
+                        residue.seq +
+                        " " +
+                        (residue.code ?? "");
+                      <span
+                        role="option"
+                        class="relative min-w-[1.3ch] cursor-pointer touch-none px-[0.15ch] text-center select-none after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-orange-700 group-active/sequence:after:border-[#c16a46] hover:bg-gray-100 aria-selected:after:border-b-[3px] pointer-coarse:min-h-6 pointer-coarse:min-w-6"
+                        [class]="
+                          picker.cursor() === position
+                            ? 'group-focus-visible/sequence:font-bold'
+                            : ''
+                        "
+                        [id]="'sequence-' + runId() + '-' + position"
+                        [attr.data-position]="position"
+                        [attr.aria-selected]="picker.marked().has(position)"
+                        [attr.aria-label]="label"
+                        [title]="label"
+                        >{{ residue.code ?? residue.seq }}</span
+                      >
+                    }
+                  </div>
+                </div>
+              }
+            </div>
+          </div>
+        </section>
+      }
 
       <!-- Plot at half width, each matrix a quarter. Equal auto columns with the plot
        spanning two, so a run missing a metric redistributes instead of gapping. -->
@@ -229,6 +332,11 @@
                 <app-msa-coverage
                   #msaPlot
                   [coverage]="msaCoverage()"
+                  [proteinPositions]="proteinPositions()"
+                  [chains]="msaChains()"
+                  [columnResidues]="msaResidues()"
+                  [highlightedIndices]="selectedIndices()"
+                  (selectionChange)="selectResidues($event)"
                   [loading]="!msaCoverage() && !msaError()"
                   [errorMessage]="msaError()"
                   [centered]="!showChainTables()"

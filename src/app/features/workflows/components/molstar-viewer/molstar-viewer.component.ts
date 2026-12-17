@@ -27,6 +27,7 @@ import { InteractivityManager } from "molstar/lib/mol-plugin-state/manager/inter
 import {
   StructureSelection,
   StructureElement,
+  StructureProperties,
   QueryContext,
   Structure,
   Unit,
@@ -54,9 +55,22 @@ import {
 } from "molstar/lib/mol-theme/color/chain-id";
 import { MolScriptBuilder as MS } from "molstar/lib/mol-script/language/builder";
 import { compile } from "molstar/lib/mol-script/runtime/query/compiler";
-import { isPolymer } from "molstar/lib/mol-model/structure/model/types";
+import { Loci } from "molstar/lib/mol-model/loci";
+import { ButtonsType } from "molstar/lib/mol-util/input/input-observer";
+import {
+  getNucleicOneLetterCode,
+  getProteinOneLetterCode,
+} from "molstar/lib/mol-model/sequence/constants";
+import {
+  isPolymer,
+  isProtein,
+} from "molstar/lib/mol-model/structure/model/types";
 import { OrderedSet } from "molstar/lib/mol-data/int";
-import type { ResidueRef } from "../../../jobs/shared/prediction-results.utils";
+import {
+  formatResidueToken,
+  parseSelectionToken,
+  type ResidueRef,
+} from "../../../jobs/shared/prediction-results.utils";
 import {
   BINDER_COLOR,
   TARGET_COLOR,
@@ -141,6 +155,8 @@ const ISOLATE_FOCUS = { minRadius: 18, extraRadius: 8, durationMs: 250 };
 
 /** One residue while the index is being built; `atoms` is empty for a polymer. */
 interface ResidueToken {
+  name: string;
+  protein: boolean;
   polymer: boolean;
   atoms: string[];
 }
@@ -210,6 +226,8 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
 
   /** The selection as "A42,A43,B11", on every change. */
   residuesSelected = output<string>();
+  /** A direct pick in a report whose selection is controlled by its parent. */
+  residuePicked = output<{ token: string; shift: boolean }>();
   /** The file picked from the idle placeholder. */
   filePicked = output<File>();
   /** Residue count of the loaded structure. */
@@ -643,6 +661,8 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
         (structure) => structure.components
       ) ?? [];
 
+    // A native focus representation can outlive the residue that was clicked.
+    this.plugin.managers.structure.focus.clear();
     // Camera first, so a failed or impossible repaint still leaves it zoomed.
     if (selected.length === 0) {
       this.plugin.managers.camera.reset();
@@ -698,11 +718,41 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
 
   // ── Selection ──────────────────────────────────────────────────────────────
 
-  /** selection.events.changed fires after SelectLoci has updated its entries,
-   *  and outside Angular's zone. */
+  /** Reports own their selection. Hotspot forms use the Mol* selection manager. */
   private hookSelection(): void {
     if (!this.viewer) return;
     try {
+      if (this.isolateSelection() && !this.enablePicking()) {
+        const clicks = this.viewer.plugin.behaviors.interaction.click;
+        this.selectionSub = clicks.subscribe(
+          ({ current, button, modifiers }) => {
+            if (
+              this.status() !== "loaded" ||
+              button !== ButtonsType.Flag.Primary ||
+              modifiers.control ||
+              modifiers.alt ||
+              modifiers.meta
+            ) {
+              return;
+            }
+            const loci = Loci.normalize(current.loci, "element", true);
+            const location = StructureElement.Loci.is(loci)
+              ? StructureElement.Loci.getFirstLocation(loci)
+              : undefined;
+            if (location && !Unit.isAtomic(location.unit)) return;
+            const token = location
+              ? formatResidueToken({
+                  chain: StructureProperties.chain.auth_asym_id(location),
+                  seq: StructureProperties.residue.auth_seq_id(location),
+                })
+              : "";
+            this.zone.run(() =>
+              this.residuePicked.emit({ token, shift: modifiers.shift })
+            );
+          }
+        );
+        return;
+      }
       const selMgr = this.selectionManager;
       this.selectionSub = selMgr.events.changed.subscribe(() => {
         if (this._applyingExternalSelection) return;
@@ -749,7 +799,7 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
         .split(",")
         .map((t) => t.trim())
         .filter(Boolean)) {
-        const parsed = MolstarViewerComponent.parseResidueToken(token);
+        const parsed = parseSelectionToken(token);
         if (!parsed) continue;
         if (!targetResidues.has(parsed.chain))
           targetResidues.set(parsed.chain, new Set());
@@ -1049,11 +1099,15 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
 
               if (!tokens.has(chain)) tokens.set(chain, new Map());
               const chainTokens = tokens.get(chain)!;
-              const polymer = isPolymer(moleculeType[resIdx]);
               const existing = chainTokens.get(resNum);
               if (!existing) {
+                const type = moleculeType[resIdx];
+                const polymer = isPolymer(type);
+                const protein = isProtein(type);
                 chainTokens.set(resNum, {
                   polymer,
+                  protein,
+                  name: atomicHierarchy.atoms.label_comp_id.value(atomIdx),
                   atoms: polymer ? [] : [atomIdVal(atomIdx)],
                 });
               } else if (!existing.polymer) {
@@ -1093,11 +1147,21 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
       .flatMap(([chain, residues]) =>
         [...residues.entries()]
           .sort(([a], [b]) => a - b)
-          .flatMap(([seq, token]) =>
-            token.polymer
-              ? [{ chain, seq }]
-              : token.atoms.map((atom) => ({ chain, seq, atom }))
-          )
+          .flatMap(([seq, token]) => {
+            const code = token.protein
+              ? getProteinOneLetterCode(token.name)
+              : getNucleicOneLetterCode(token.name);
+            const residue = {
+              chain,
+              seq,
+              name: token.name,
+              code: token.polymer && code !== "X" ? code : token.name,
+              protein: token.protein,
+            };
+            return token.polymer
+              ? [residue]
+              : token.atoms.map((atom) => ({ ...residue, atom }));
+          })
       );
   }
 
@@ -1147,21 +1211,8 @@ export class MolstarViewerComponent implements AfterViewInit, OnDestroy {
   static parseResidueToken(
     token: string
   ): { chain: string; resStart: number; resEnd: number } | null {
-    const range = token.match(/^([A-Za-z]+)(\d+)-([A-Za-z]+)(\d+)$/);
-    if (range) {
-      if (range[1] !== range[3]) return null;
-      return {
-        chain: range[1],
-        resStart: parseInt(range[2], 10),
-        resEnd: parseInt(range[4], 10),
-      };
-    }
-    const single = token.match(/^([A-Za-z]+)(-?\d+)$/);
-    if (single) {
-      const n = parseInt(single[2], 10);
-      return { chain: single[1], resStart: n, resEnd: n };
-    }
-    return null;
+    // Hotspot form values use the workflow's alphabetic chain notation.
+    return token.includes(":") ? null : parseSelectionToken(token);
   }
 
   private parseResidueLabel(

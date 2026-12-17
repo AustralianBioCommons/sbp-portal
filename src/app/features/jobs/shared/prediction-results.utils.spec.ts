@@ -15,8 +15,8 @@ import {
   parseModelScore,
   parseMsaCoverage,
   parsePaeMatrix,
+  parseSelectionToken,
   residueIndicesToTokens,
-  tokensToResidueIndices,
 } from "./prediction-results.utils";
 
 const file = (
@@ -726,9 +726,6 @@ describe("residue index helpers", () => {
     ];
 
     expect(buildResidueLookup(withLigand).get("B1")).toEqual([1, 2, 3]);
-    expect(
-      tokensToResidueIndices("B1", buildResidueLookup(withLigand))
-    ).toEqual([1, 2, 3]);
   });
 
   it("collapses a ligand's atom tokens back to one residue token", () => {
@@ -761,23 +758,23 @@ describe("residue index helpers", () => {
     expect(residueIndicesToTokens([0, 99], residues)).toEqual(["A1"]);
   });
 
-  it("expands range tokens back to indices", () => {
+  it("keeps digit-bearing and punctuated author chain IDs distinct through the viewer", () => {
+    const residues = [
+      { chain: "A", seq: 12 },
+      { chain: "A1", seq: 2 },
+      { chain: "A1", seq: 3 },
+      { chain: "2", seq: -1 },
+      { chain: "B,C", seq: 1 },
+    ];
     const lookup = buildResidueLookup(residues);
-
-    expect(tokensToResidueIndices("A1-A3,B11", lookup)).toEqual([0, 1, 2, 4]);
-  });
-
-  it("ignores unknown tokens", () => {
-    const lookup = buildResidueLookup(residues);
-
-    expect(tokensToResidueIndices("A1,Z9,", lookup)).toEqual([0]);
-  });
-
-  it("round-trips a selection", () => {
-    const lookup = buildResidueLookup(residues);
-    const indices = [1, 2, 3];
-    const tokens = residueIndicesToTokens(indices, residues).join(",");
-
-    expect(tokensToResidueIndices(tokens, lookup)).toEqual(indices);
+    expect(lookup.get("A12")).toEqual([0]);
+    expect(lookup.get("A1:2")).toEqual([1]);
+    const tokens = residueIndicesToTokens([1, 2, 3, 4], residues);
+    expect(tokens.map(parseSelectionToken)).toEqual([
+      { chain: "A1", resStart: 2, resEnd: 3 },
+      { chain: "2", resStart: -1, resEnd: -1 },
+      { chain: "B,C", resStart: 1, resEnd: 1 },
+    ]);
+    expect(parseSelectionToken("%:1")).toBeNull();
   });
 });

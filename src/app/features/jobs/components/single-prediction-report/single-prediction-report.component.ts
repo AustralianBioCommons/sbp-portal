@@ -19,6 +19,8 @@ import {
 } from "@ng-icons/heroicons/outline";
 import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
 import type { StructureSource } from "../../../workflows/components/molstar-viewer/structure-viewer.model";
+import { chainBands } from "../../shared/plot-colors.utils";
+import { ResidueRangeDirective } from "../../shared/residue-range.directive";
 import { ChainMatrixComponent } from "../chain-matrix/chain-matrix.component";
 import { PlddtLegendComponent } from "../plddt-legend/plddt-legend.component";
 import { MsaCoverageComponent } from "../msa-coverage/msa-coverage.component";
@@ -40,6 +42,8 @@ import {
   ResultFileRef,
   StructureArtifact,
   buildChainPairMatrix,
+  buildResidueLookup,
+  updateResidueSelection,
   findChainwiseArtifact,
   findMetricArtifact,
   findMsaArtifact,
@@ -50,13 +54,14 @@ import {
   parseMsaCoverage,
   parsePaeMatrix,
   residueIndicesToTokens,
+  selectedResidueRanges,
 } from "../../shared/prediction-results.utils";
 import {
   SCORE_DECIMALS,
   formatDecimals,
 } from "../../shared/job-results-report.utils";
 
-/** The predicted structure beside its PAE matrix, sharing one residue selection. */
+/** A shared residue selection across the single-prediction report. */
 @Component({
   selector: "app-single-prediction-report",
   imports: [
@@ -64,6 +69,7 @@ import {
     PaeMatrixComponent,
     MsaCoverageComponent,
     ChainMatrixComponent,
+    ResidueRangeDirective,
     PlddtLegendComponent,
     LoadingComponent,
     TooltipComponent,
@@ -106,47 +112,58 @@ export class SinglePredictionReportComponent {
   );
   readonly chainColors = signal<ReadonlyMap<string, string>>(new Map());
   readonly selectedIndices = signal<number[]>([]);
-  readonly selectionReadout = computed(() => {
-    const indices = this.selectedIndices();
-    if (!indices.length) return "";
-
+  private readonly residueLookup = computed(() =>
+    buildResidueLookup(this.residueIndex())
+  );
+  readonly sequenceVisible = signal(true);
+  readonly sequencePositions = computed(() => [
+    ...this.residueLookup().values(),
+  ]);
+  readonly sequenceChains = computed(() => {
     const residues = this.residueIndex();
+    const positions = this.sequencePositions().map(
+      ([index]) => residues[index]
+    );
+    return chainBands(positions, this.chainColors()).map((band) => ({
+      ...band,
+      residues: positions.slice(band.start, band.end + 1),
+    }));
+  });
+  readonly proteinPositions = computed(() =>
+    this.sequencePositions().filter(
+      ([index]) => this.residueIndex()[index].protein
+    )
+  );
+  readonly msaResidues = computed(() => {
+    const residues = this.residueIndex();
+    return this.proteinPositions().map(([index]) => residues[index]);
+  });
+  readonly msaChains = computed(() =>
+    chainBands(this.msaResidues(), this.chainColors())
+  );
+  readonly sequencePositionAt = (event: PointerEvent): number | null => {
+    const host = event.currentTarget as HTMLElement;
+    const option = host.ownerDocument
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>("[data-position]");
+    return option && host.contains(option)
+      ? Number(option.dataset["position"])
+      : null;
+  };
+  readonly selectionReadout = computed(() => {
+    const ranges = selectedResidueRanges(
+      this.selectedIndices(),
+      this.residueIndex()
+    );
+    if (!ranges.length) return "";
     const label = ({ chain, seq }: ResidueRef) => `${chain}:${seq}`;
-    const selected = new Set<string>();
-    for (const index of indices) {
-      const residue = residues[index];
-      if (residue) selected.add(label(residue));
-    }
-    if (!selected.size) return "";
-
-    const ranges: { first: string; last: string }[] = [];
-    let range: (typeof ranges)[number] | undefined;
-    let previous: ResidueRef | undefined;
-    // A ligand's atom tokens all represent the same selected residue.
-    for (const residue of residues) {
-      const name = label(residue);
-      if (!selected.has(name)) {
-        range = undefined;
-        continue;
-      }
-
-      if (
-        !range ||
-        (previous?.chain === residue.chain && residue.seq > previous.seq + 1)
-      ) {
-        range = { first: name, last: name };
-        ranges.push(range);
-      } else {
-        range.last = name;
-      }
-      previous = residue;
-    }
-
     const summary = ranges
-      .map(({ first, last }) => (first === last ? first : `${first}–${last}`))
+      .map(({ first, last }) =>
+        first === last ? label(first) : `${label(first)}–${label(last)}`
+      )
       .join(", ");
-    const unit = selected.size === 1 ? "residue" : "residues";
-    return `${summary} (${selected.size} ${unit})`;
+    const count = ranges.reduce((sum, range) => sum + range.count, 0);
+    return `${summary} (${count} ${count === 1 ? "residue" : "residues"})`;
   });
 
   /** Fresh object each request so an identical selection still re-applies. */
@@ -243,10 +260,12 @@ export class SinglePredictionReportComponent {
     "- Use the button above to reset the view",
     "",
     "To make a selection:",
-    "- Drag a block on the PAE matrix to select those residues",
+    "- Click a residue in the structure or sequence to select it",
+    "- Click or drag on the PAE or MSA plot to select residues",
+    "- Hold Shift to add residues or remove an already selected range",
     "- Click a block in ipTM or ipSAE to select its chains",
     "- The rest of the structure is greyed out while a block is selected",
-    "- Clear the selection with the (×) button in the corner of the block",
+    "- Use Clear selection to restore the whole structure",
   ].join("\n");
 
   /** Hands the page over to the packaged report. A missing score does not count. */
@@ -366,7 +385,17 @@ export class SinglePredictionReportComponent {
 
   // ── Selection wiring ──────────────────────────────────────────────────────
 
-  onMatrixSelectionChange(indices: number[]): void {
+  onResiduePicked({ token, shift }: { token: string; shift: boolean }): void {
+    if (!token && !shift) this.selectResidues([]);
+    const indices = this.residueLookup().get(token);
+    if (indices) {
+      this.selectResidues(
+        updateResidueSelection(this.selectedIndices(), indices, shift)
+      );
+    }
+  }
+
+  selectResidues(indices: number[]): void {
     this.selectedIndices.set(indices);
     this.viewerSelectionRequest.set({
       tokens: residueIndicesToTokens(indices, this.residueIndex()).join(","),

@@ -14,6 +14,7 @@ import { By } from "@angular/platform-browser";
 import { Subject, of, throwError } from "rxjs";
 
 import { SinglePredictionReportComponent } from "./single-prediction-report.component";
+import { MsaCoverageComponent } from "../msa-coverage/msa-coverage.component";
 import { PaeMatrixComponent } from "../pae-matrix/pae-matrix.component";
 import { ResultsService } from "../../services/results.service";
 import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
@@ -44,6 +45,7 @@ class MolstarViewerStubComponent {
   isolateSelection = input(false);
   hint = input("");
   residueIndexDetected = output<ResidueRef[]>();
+  residuePicked = output<{ token: string; shift: boolean }>();
   chainColorsDetected = output<ReadonlyMap<string, string>>();
   loadError = output<string>();
   resetCamera(): void {
@@ -247,7 +249,7 @@ describe("SinglePredictionReportComponent", () => {
     );
     viewer.chainColorsDetected.emit(colors);
     component.onResidueIndexDetected(residues);
-    component.onMatrixSelectionChange([0, 1]);
+    component.selectResidues([0, 1]);
     fixture.detectChanges();
     const selection = viewer.selectionRequest();
     const plddtLegend = element.querySelector("app-plddt-legend")!;
@@ -599,7 +601,7 @@ describe("SinglePredictionReportComponent", () => {
     expect(viewer.selectionRequest()?.tokens).toBe("A1,B1");
     expect(
       report.querySelector('[aria-label="Selected residues"]')?.textContent
-    ).toContain("A:1–B:1 (2 residues)");
+    ).toContain("A:1, B:1 (2 residues)");
   });
 
   it("has no chain matrices for a run without the chainwise files", () => {
@@ -629,40 +631,339 @@ describe("SinglePredictionReportComponent", () => {
     render();
     component.onResidueIndexDetected(residues);
 
-    component.onMatrixSelectionChange([0, 1]);
+    component.selectResidues([0, 1]);
 
     expect(component.selectedIndices()).toEqual([0, 1]);
     expect(component.viewerSelectionRequest()).toEqual({ tokens: "A1-A2" });
   });
 
-  it("clears the selection in both views when the matrix clears", () => {
+  it("clears the shared selection from the structure header and restores focus", () => {
     render();
     component.onResidueIndexDetected(residues);
-    component.onMatrixSelectionChange([0, 2]);
+    component.selectResidues([0, 2]);
     fixture.detectChanges();
     const readout = fixture.nativeElement.querySelector(
       '[aria-label="Selected residues"]'
     ) as HTMLElement;
     expect(readout.textContent).toContain("A:1, A:3 (2 residues)");
 
-    component.onMatrixSelectionChange([]);
+    const header = readout.parentElement!;
+    const clear = header.querySelector("button")!;
+    expect(clear.textContent?.trim()).toBe("Clear selection");
+    clear.focus();
+    clear.click();
     fixture.detectChanges();
 
     expect(component.selectedIndices()).toEqual([]);
     expect(component.viewerSelectionRequest()).toEqual({ tokens: "" });
     expect(readout.textContent?.trim()).toBe("");
+    expect(document.activeElement).toBe(header.querySelector("h2"));
   });
 
   it("re-applies an identical matrix selection with a fresh request object", () => {
     render();
     component.onResidueIndexDetected(residues);
 
-    component.onMatrixSelectionChange([0]);
+    component.selectResidues([0]);
     const first = component.viewerSelectionRequest();
-    component.onMatrixSelectionChange([0]);
+    component.selectResidues([0]);
 
     expect(component.viewerSelectionRequest()).not.toBe(first);
     expect(component.viewerSelectionRequest()).toEqual({ tokens: "A1" });
+  });
+
+  it("sizes and colors the MSA chain bands in protein-column order", async () => {
+    render([...files, msaFile]);
+    await renderViewer();
+    const viewer = viewerStub();
+    viewer.residueIndexDetected.emit([
+      { chain: "A", seq: 8, protein: true },
+      { chain: "A", seq: 9, protein: true },
+      { chain: "B", seq: 1, atom: "FE" },
+      { chain: "C", seq: 1, code: "U", protein: false },
+      { chain: "D", seq: 3, protein: true },
+    ]);
+    viewer.chainColorsDetected.emit(
+      new Map([
+        ["A", "#fcd34d"],
+        ["D", "#312e81"],
+      ])
+    );
+    await revealMsa();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const bands = host.querySelectorAll<HTMLLIElement>(
+      '[aria-label="MSA protein chains"] li'
+    );
+    expect(Array.from(bands, (band) => band.title)).toEqual([
+      "Chain A, positions 1–2",
+      "Chain D, position 3",
+    ]);
+    expect(parseFloat(bands[0].style.width)).toBeCloseTo(200 / 3);
+    expect(parseFloat(bands[1].style.width)).toBeCloseTo(100 / 3);
+    expect(bands[0].style.backgroundColor).toBe("rgb(252, 211, 77)");
+    expect(bands[1].style.backgroundColor).toBe("rgb(49, 46, 129)");
+  });
+
+  it("links protein-only alignment columns across intervening ligand and RNA chains", async () => {
+    resultsService.getResultFileText
+      .withArgs("run-1", PAE_KEY)
+      .and.returnValue(of(Array(6).fill("0 0 0 0 0 0").join("\n")));
+    render([...files, msaFile]);
+    await renderViewer();
+    const viewer = viewerStub();
+    viewer.residueIndexDetected.emit([
+      { chain: "A", seq: 9, code: "V", protein: true },
+      { chain: "B", seq: 1, code: "HEM", atom: "C1" },
+      { chain: "B", seq: 1, code: "HEM", atom: "O1" },
+      { chain: "C", seq: 1, code: "G", name: "GLY", protein: true },
+      { chain: "D", seq: 1, code: "U", protein: false },
+      { chain: "E", seq: 2, code: "L", protein: true },
+    ]);
+    // The selection can arrive before the deferred MSA chart.
+    viewer.residuePicked.emit({ token: "C1", shift: false });
+    await revealMsa();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const msa = host.querySelector<HTMLElement>('[role="slider"]')!;
+    const sequence = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const selected = () =>
+      Array.from(
+        sequence.querySelectorAll('[aria-selected="true"]'),
+        (option) => option.textContent?.trim()
+      );
+    const key = (el: HTMLElement, key: string, shiftKey = false) => {
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", { key, shiftKey, cancelable: true })
+      );
+      fixture.detectChanges();
+    };
+    expect(selected()).toEqual(["G"]);
+    key(msa, "ArrowRight");
+    expect(msa.querySelector(".msa-cursor")).not.toBeNull();
+    expect(msa.getAttribute("aria-valuetext")).toContain(", selected");
+    expect(msa.querySelector('[role="tooltip"]')?.textContent).toContain(
+      "C:1 GLY — 100% identity"
+    );
+
+    viewer.residuePicked.emit({ token: "B1", shift: false });
+    fixture.detectChanges();
+    expect(selected()).toEqual(["HEM"]);
+    expect(component.selectedIndices()).toEqual([1, 2]);
+    expect(msa.getAttribute("aria-valuetext")).toContain(", unselected");
+
+    // Drag from the third alignment column back to the second, preserving the heme.
+    spyOn(msa, "setPointerCapture");
+    spyOn(msa, "getBoundingClientRect").and.returnValue(
+      new DOMRect(40, 0, 300, 100)
+    );
+    const point = (type: string, clientX: number, shiftKey = false) =>
+      msa.dispatchEvent(
+        new PointerEvent(type, { pointerId: 1, clientX, shiftKey })
+      );
+    point("pointerdown", 290, true);
+    point("pointermove", 190);
+    fixture.detectChanges();
+    expect(msa.querySelector(".msa-cursor")).toBeNull();
+    point("pointerup", 190);
+    fixture.detectChanges();
+    expect(msa.querySelector(".msa-cursor")).toBeNull();
+    expect(selected()).toEqual(["HEM", "G", "L"]);
+    expect(viewer.selectionRequest()?.tokens).toBe("B1,C1,E2");
+    const matrix: PaeMatrixComponent = fixture.debugElement.query(
+      By.directive(PaeMatrixComponent)
+    ).componentInstance;
+    expect(matrix.highlightBands()).toEqual([
+      { start: 1, end: 3 },
+      { start: 5, end: 5 },
+    ]);
+
+    key(sequence, "ArrowRight");
+    key(sequence, "Enter", true);
+    expect(selected()).toEqual(["G", "L"]);
+    expect(component.selectedIndices()).toEqual([3, 5]);
+
+    const visibility = host.querySelector<HTMLButtonElement>(
+      'button[aria-controls^="sequence-panel-"]'
+    )!;
+    const panel = document.getElementById(
+      visibility.getAttribute("aria-controls")!
+    )!;
+    expect(panel.contains(sequence)).toBeTrue();
+    expect(visibility.getAttribute("aria-expanded")).toBe("true");
+    expect(visibility.textContent?.trim()).toBe("Hide");
+    visibility.click();
+    fixture.detectChanges();
+    expect(panel.hidden).toBeTrue();
+    expect(visibility.getAttribute("aria-expanded")).toBe("false");
+    expect(visibility.textContent?.trim()).toBe("Show");
+    matrix.cursor.set({ row: 0, col: 5 });
+    matrix.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    fixture.detectChanges();
+    key(msa, "Home");
+    expect(msa.querySelector(".msa-cursor")).not.toBeNull();
+    expect(msa.getAttribute("aria-valuetext")).toContain(", selected");
+    key(msa, "End");
+    expect(msa.getAttribute("aria-valuetext")).toContain(", selected");
+    visibility.click();
+    fixture.detectChanges();
+    expect(panel.hidden).toBeFalse();
+    expect(visibility.getAttribute("aria-expanded")).toBe("true");
+    expect(selected()).toEqual(["V", "L"]);
+    key(msa, "Escape");
+    expect(selected()).toEqual([]);
+    expect(viewer.selectionRequest()?.tokens).toBe("");
+  });
+
+  it("uses the viewer's chain colors and underlines only selected sequence positions", async () => {
+    render();
+    await renderViewer();
+    const viewer = viewerStub();
+    viewer.residueIndexDetected.emit([
+      { chain: "A", seq: 1, code: "A", protein: true },
+      { chain: "A", seq: 2, code: "V", protein: true },
+      { chain: "B", seq: 1, code: "HEM", atom: "FE" },
+    ]);
+    viewer.chainColorsDetected.emit(
+      new Map([
+        ["A", "#fcd34d"],
+        ["B", "#312e81"],
+      ])
+    );
+    component.selectResidues([0, 2]);
+    fixture.detectChanges();
+
+    const list = (fixture.nativeElement as HTMLElement).querySelector(
+      '[role="listbox"]'
+    )!;
+    const chips = list.querySelectorAll<HTMLElement>('[role="group"] > span');
+    expect(chips[0].style.backgroundColor).toBe("rgb(252, 211, 77)");
+    expect(chips[0].style.color).toBe("rgb(0, 0, 0)");
+    expect(chips[1].style.backgroundColor).toBe("rgb(49, 46, 129)");
+    expect(chips[1].style.color).toBe("rgb(255, 255, 255)");
+
+    const underlined = Array.from(
+      list.querySelectorAll('[role="option"]'),
+      (residue) =>
+        getComputedStyle(residue, "::after").borderBottomWidth === "3px"
+    );
+    expect(underlined).toEqual([true, false, true]);
+  });
+
+  it("extends and retracts a keyboard range across a ligand's atom tokens", () => {
+    render();
+    component.onResidueIndexDetected([
+      { chain: "A", seq: 1, code: "A", protein: true },
+      { chain: "B", seq: 1, code: "HEM", atom: "FE" },
+      { chain: "B", seq: 1, code: "HEM", atom: "C1" },
+      { chain: "C", seq: 1, code: "V", protein: true },
+    ]);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const list = host.querySelector('[role="listbox"]')!;
+    const key = (key: string, shiftKey = false) => {
+      list.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey }));
+      fixture.detectChanges();
+    };
+
+    key("ArrowRight", true);
+    expect(component.selectedIndices()).toEqual([0, 1, 2]);
+    key("ArrowRight", true);
+    expect(component.selectedIndices()).toEqual([0, 1, 2, 3]);
+    key("ArrowLeft", true);
+    expect(component.selectedIndices()).toEqual([0, 1, 2]);
+    key(" ", true);
+    expect(component.selectedIndices()).toEqual([0]);
+  });
+
+  it("keeps the sequence selection when the pointer drag is cancelled", () => {
+    render();
+    component.onResidueIndexDetected([
+      { chain: "A", seq: 1, code: "A", protein: true },
+      { chain: "A", seq: 2, code: "V", protein: true },
+    ]);
+    component.selectResidues([0]);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+    const second = list.querySelector('[data-position="1"]')!;
+    spyOn(list, "setPointerCapture");
+    spyOn(document, "elementFromPoint").and.returnValue(second);
+    const pointer = (type: string, pointerId: number, button = 0) =>
+      list.dispatchEvent(new PointerEvent(type, { pointerId, button }));
+
+    pointer("pointerdown", 1, 2);
+    pointer("pointerup", 1, 2);
+    expect(component.selectedIndices()).toEqual([0]);
+
+    pointer("pointerdown", 1);
+    pointer("pointercancel", 2);
+    pointer("pointerup", 2);
+    fixture.detectChanges();
+    expect(second.getAttribute("aria-selected")).toBe("true");
+    expect(component.selectedIndices()).toEqual([0]);
+
+    pointer("lostpointercapture", 1);
+    pointer("pointerup", 1);
+    fixture.detectChanges();
+    expect(second.getAttribute("aria-selected")).toBe("false");
+    expect(component.selectedIndices()).toEqual([0]);
+  });
+
+  it("selects non-protein residues in the sequence when no alignment was published", () => {
+    render();
+    component.onResidueIndexDetected([
+      { chain: "A", seq: 1, code: "U", protein: false },
+      { chain: "B", seq: 1, code: "HEM", atom: "C1" },
+      { chain: "B", seq: 1, code: "HEM", atom: "O1" },
+    ]);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector("app-msa-coverage")).toBeNull();
+    const [rna, heme] = Array.from(
+      host.querySelectorAll<HTMLElement>('[role="option"]')
+    );
+    heme.click();
+    fixture.detectChanges();
+    expect(component.selectedIndices()).toEqual([1, 2]);
+    rna.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, shiftKey: true })
+    );
+    fixture.detectChanges();
+    expect(component.viewerSelectionRequest()?.tokens).toBe("A1,B1");
+    expect(heme.getAttribute("aria-selected")).toBe("true");
+    expect(rna.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("leaves a mismatched MSA visible and keeps the PAE and sequence linked", async () => {
+    render([...files, msaFile]);
+    component.onResidueIndexDetected([
+      { chain: "A", seq: 1, protein: true, code: "V" },
+      { chain: "B", seq: 1, protein: false, code: "U" },
+      { chain: "C", seq: 1, protein: true, code: "G" },
+    ]);
+    await revealMsa();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const chart: MsaCoverageComponent = fixture.debugElement.query(
+      By.directive(MsaCoverageComponent)
+    ).componentInstance;
+    expect(chart.coverage()?.length).toBe(3);
+    expect(chart.linked()).toBeFalse();
+    expect(host.querySelector('[role="slider"]')).toBeNull();
+    expect(host.querySelector('[aria-label="MSA protein chains"]')).toBeNull();
+    const matrix: PaeMatrixComponent = fixture.debugElement.query(
+      By.directive(PaeMatrixComponent)
+    ).componentInstance;
+    matrix.cursor.set({ row: 1, col: 1 });
+    matrix.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    fixture.detectChanges();
+    expect(
+      host.querySelector('[aria-selected="true"]')?.textContent?.trim()
+    ).toBe("U");
+    expect(component.viewerSelectionRequest()?.tokens).toBe("B1");
   });
 
   // --- Viewer render failures -----------------------------------------------
