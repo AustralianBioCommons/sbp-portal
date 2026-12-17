@@ -135,6 +135,21 @@ const chainPtmFile: ResultFileRef = {
   category: "stats_csv",
 };
 
+const colabfoldFile = (
+  relativeKey: string,
+  category = "stats_csv"
+): ResultFileRef => ({
+  key: `run-1/colabfold/${relativeKey}`,
+  label: relativeKey.slice(relativeKey.lastIndexOf("/") + 1),
+  url: `https://s3.test/${relativeKey}`,
+  category,
+});
+const colabfoldStructure = colabfoldFile(
+  "top_ranked_structures/sample.pdb",
+  "pdb"
+);
+const colabfoldPtm = colabfoldFile("sample/sample_ptm.tsv");
+
 const MSA_TSV = "17\t5\t9\n17\t21\t9\n";
 const IPSAE_TSV = "\t0\r\nA:B\t0.2000\r\nA:C\t0.8000\r\n";
 const CHAIN_IPTM_TSV = "\t0\r\nA:B\t0.6000\r\n";
@@ -210,24 +225,22 @@ describe("SinglePredictionReportComponent", () => {
     { topRank: undefined, confidence: null },
   ]) {
     it(`checks ColabFold PAE when the confidence rank is ${confidence === null ? "missing" : (topRank ?? "unknown")}`, () => {
-      const modelKey = "run-1/colabfold/top_ranked_structures/sample.pdb";
-      const paeKey = "run-1/colabfold/sample/paes/sample_1_pae.tsv";
-      const ptmKey = "run-1/colabfold/sample/sample_ptm.tsv";
+      const pae = colabfoldFile("sample/paes/sample_1_pae.tsv");
       const ptm = new Subject<string>();
       resultsService.getResultFileText.and.callFake((_runId, key) => {
-        if (key === ptmKey) return ptm;
-        return of(key === paeKey ? PAE_TSV : STRUCTURE_TEXT);
+        if (key === colabfoldPtm.key) return ptm;
+        return of(key === pae.key ? PAE_TSV : STRUCTURE_TEXT);
       });
       render([
-        { ...files[0], key: modelKey, label: "sample.pdb" },
-        { ...files[1], key: paeKey, label: "sample_1_pae.tsv" },
-        ...(confidence === null ? [] : [{ ...scoreFiles[0], key: ptmKey }]),
+        colabfoldStructure,
+        pae,
+        ...(confidence === null ? [] : [colabfoldPtm]),
       ]);
 
       expect(component.paeLoading()).toBe(confidence !== null);
       expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
         "run-1",
-        paeKey
+        pae.key
       );
 
       if (confidence !== null) {
@@ -246,7 +259,7 @@ describe("SinglePredictionReportComponent", () => {
       if (topRank !== 1) {
         expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
           "run-1",
-          paeKey
+          pae.key
         );
         expect(component.paeError()).toContain("displayed model");
       }
@@ -254,26 +267,13 @@ describe("SinglePredictionReportComponent", () => {
   }
 
   it("uses the pTM rank for the other scores when no PAE was published", () => {
-    const model = {
-      ...files[0],
-      key: "run-1/colabfold/top_ranked_structures/sample.pdb",
-      label: "sample.pdb",
-      url: "https://s3.test/sample.pdb",
-    };
-    const ptm = {
-      ...scoreFiles[0],
-      key: "run-1/colabfold/sample/sample_ptm.tsv",
-    };
-    const iptm = {
-      ...scoreFiles[1],
-      key: "run-1/colabfold/sample/sample_iptm.tsv",
-    };
+    const iptm = colabfoldFile("sample/sample_iptm.tsv");
     const confidence = new Subject<string>();
     resultsService.getResultFileText.and.callFake((_runId, key) => {
-      if (key === ptm.key) return confidence;
+      if (key === colabfoldPtm.key) return confidence;
       return of(key === iptm.key ? "1\t0.91" : STRUCTURE_TEXT);
     });
-    render([model, ptm, iptm]);
+    render([colabfoldStructure, colabfoldPtm, iptm]);
 
     expect(resultsService.getResultFileText).not.toHaveBeenCalledWith(
       "run-1",
@@ -793,24 +793,11 @@ describe("SinglePredictionReportComponent", () => {
   });
 
   it("displays and selects verified legacy ColabFold protein copies", async () => {
-    const key = "run-1/colabfold/sample/sample_colabfold_msa.tsv";
+    const msa = colabfoldFile("sample/sample_colabfold_msa.tsv");
     resultsService.getResultFileText
-      .withArgs("run-1", key)
+      .withArgs("run-1", msa.key)
       .and.returnValue(of(MSA_TSV));
-    render([
-      {
-        ...files[0],
-        key: "run-1/colabfold/top_ranked_structures/sample.pdb",
-        label: "sample.pdb",
-        url: "https://s3.test/sample.pdb",
-      },
-      {
-        ...msaFile,
-        key,
-        label: "sample_colabfold_msa.tsv",
-        url: "https://s3.test/sample_colabfold_msa.tsv",
-      },
-    ]);
+    render([colabfoldStructure, msa]);
     await renderViewer();
     await revealMsa();
 

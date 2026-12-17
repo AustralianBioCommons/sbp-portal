@@ -256,16 +256,12 @@ describe("parseModelScores", () => {
   });
 
   it("does not substitute another model when the selected score is absent", () => {
-    expect(parseModelScores("0\tn/a\n1\t0.91").scoreForRank()).toBeNull();
-    expect(parseModelScores("0\t0.91").scoreForRank(1)).toBeNull();
-    expect(parseModelScores("2\t0.91").scoreForRank()).toBeNull();
-    expect(parseModelScores("0\t-1").scoreForRank()).toBeNull();
-  });
-
-  it("retains rank zero as evidence even when its confidence is unavailable", () => {
     const scores = parseModelScores("0\tn/a\n1\t0.91");
     expect(scores.topRank).toBe(0);
     expect(scores.scoreForRank()).toBeNull();
+    expect(parseModelScores("0\t0.91").scoreForRank(1)).toBeNull();
+    expect(parseModelScores("2\t0.91").scoreForRank()).toBeNull();
+    expect(parseModelScores("0\t-1").scoreForRank()).toBeNull();
   });
 
   it("supports a legacy file containing one unranked score", () => {

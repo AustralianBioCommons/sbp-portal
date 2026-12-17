@@ -946,9 +946,17 @@ describe("PaeMatrixComponent", () => {
 
   it("outlines separate shared ranges and clears them from the rightmost box's corner", async () => {
     const canvas = await readyCanvas();
-    fixture.componentRef.setInput("highlightedIndices", [2, 0]);
+    fixture.componentRef.setInput("highlightedIndices", [99]);
+    fixture.detectChanges();
+    expect(component.selectionBoxes()).toEqual([]);
+
+    fixture.componentRef.setInput("highlightedIndices", [2, 0, 99]);
     fixture.detectChanges();
     await new Promise(requestAnimationFrame);
+    expect(component.highlightBands()).toEqual([
+      { start: 0, end: 0 },
+      { start: 2, end: 2 },
+    ]);
 
     const { left, top, side } = component.plotRect();
     const cell = side / matrix.size;
@@ -1114,21 +1122,6 @@ describe("PaeMatrixComponent", () => {
 
   it("has no tooltip placement without a tooltip", () => {
     expect(component.tooltipPlacement()).toBeNull();
-  });
-
-  it("leaves gaps between noncontiguous external selections", () => {
-    fixture.componentRef.setInput("highlightedIndices", [1, 3, 99]);
-    fixture.detectChanges();
-
-    expect(component.selectionBoxes().length).toBe(2);
-    expect(component.highlightBands()).toEqual([
-      { start: 1, end: 1 },
-      { start: 3, end: 3 },
-    ]);
-
-    fixture.componentRef.setInput("highlightedIndices", [99]);
-    fixture.detectChanges();
-    expect(component.selectionBoxes()).toEqual([]);
   });
 
   it("keeps separate whole-chain boxes when switching between PAE and chain scores", () => {
