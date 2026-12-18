@@ -22,6 +22,7 @@ export interface PaeMatrix {
   min: number;
   max: number;
   mean: number;
+  chainSegments?: ChainSegment[];
 }
 
 /**
@@ -32,6 +33,11 @@ export interface PaeMatrix {
 export interface ResidueRef {
   chain: string;
   seq: number;
+  /** Display code and MSA eligibility from the structure hierarchy. */
+  code?: string;
+  /** Component name from the structure, e.g. VAL or MSE. */
+  name?: string;
+  protein?: boolean;
   /** Atom name, set only for ligand tokens. */
   atom?: string;
 }
@@ -100,31 +106,84 @@ export function findStructureArtifact(
   return best?.artifact ?? null;
 }
 
+/** Both published layouts name the metrics after the exported structure. */
+export function artifactsForStructure(
+  files: readonly ResultFileRef[],
+  structure: StructureArtifact | null
+): readonly ResultFileRef[] {
+  const stem = structureStem(structure);
+  if (!stem) return files;
+  const prefix = `${stem}_`;
+  const suffix =
+    /^(?:pae(?:_\d+)?|\d+_pae|ptm|iptm|chainwise(?:_ptm|_iptm|_ipsae)?|(?:(?:boltz|alphafold2|colabfold|colabfold2)_)?msa)\.tsv$/;
+  return files.filter((file) => {
+    const name = basename(file.key).toLowerCase();
+    return name.startsWith(prefix) && suffix.test(name.slice(prefix.length));
+  });
+}
+
+function structureStem(
+  structure?: StructureArtifact | null
+): string | undefined {
+  return structure?.key
+    .match(/\/top_ranked_structures\/([^/]+)\.(?:cif|mmcif|pdb|ent)$/i)?.[1]
+    .toLowerCase();
+}
+
+const RANKED_PAE_SUFFIX = /(?:_pae_(\d+)|_(\d+)_pae)\.tsv$/;
+const PAE_SUFFIX = /(?:^|[_-])pae(?:_\d+)?\.tsv$/;
+
+/** The rank convention of layouts where the structure publisher specifies it. */
+export function publishedModelRank(
+  structure: StructureArtifact | null
+): number | undefined {
+  const key = structure?.key ?? "";
+  if (
+    /\/(?:boltz|alphafold2\/(?:standard|split_msa_prediction))\/top_ranked_structures\//i.test(
+      key
+    )
+  )
+    return 0;
+  if (
+    /\/top_ranked_structures\/[^/]+_(?:af2|bz2)_(?:mmseqs|af2msa|af3msa|server|byo)\./i.test(
+      key
+    )
+  )
+    return 1;
+  return undefined;
+}
+
+export function paeArtifactRank(
+  file: ResultFileRef | null
+): number | undefined {
+  if (!file) return undefined;
+  for (const name of filenameCandidates(file)) {
+    const model = name.match(RANKED_PAE_SUFFIX);
+    if (model) return Number(model[1] ?? model[2]);
+  }
+  return undefined;
+}
+
 /**
- * Model 0 is the structure on screen, so it wins; another index, then a loose
- * `*pae*.tsv`, are fallbacks.
+ * The structure is the top-ranked model. Some producers number ranks from 1.
  */
 export function findPaeArtifact(
-  files: readonly ResultFileRef[]
+  files: readonly ResultFileRef[],
+  expectedRank?: number
 ): ResultFileRef | null {
   let best: { file: ResultFileRef; rank: number } | null = null;
 
   for (const file of files) {
     for (const name of filenameCandidates(file)) {
-      // "pae" as its own token: `_ipsae.tsv` contains it but is another metric.
-      if (
-        !name.endsWith(".tsv") ||
-        !/(?:^|[^a-z0-9])pae(?:[^a-z0-9]|$)/.test(name)
-      ) {
-        continue;
-      }
+      if (!PAE_SUFFIX.test(name)) continue;
 
-      let rank = 2;
-      if (/(?:_pae_0|_0_pae)\.tsv$/.test(name)) {
-        rank = 0;
-      } else if (/(?:_pae_\d+|_\d+_pae)\.tsv$/.test(name)) {
-        rank = 1;
-      }
+      const model = name.match(RANKED_PAE_SUFFIX);
+      const rank = model ? Number(model[1] ?? model[2]) : Infinity;
+      if (
+        model &&
+        (expectedRank === undefined ? rank > 1 : rank !== expectedRank)
+      )
+        continue;
 
       if (!best || rank < best.rank) {
         best = { file, rank };
@@ -151,6 +210,10 @@ export interface MsaCoverage {
   sequences: number;
   /** Residue positions. */
   length: number;
+  /** Query in display column order, including expanded chain copies. */
+  query: string;
+  /** The TSV supplied a chain-copy layout. */
+  hasChainSpans: boolean;
   /** Row-major bitmap, 1 where a sequence covers a position. */
   covered: Uint8Array;
   /** Sequences covering each position, counted over every row in the file. */
@@ -161,6 +224,7 @@ export interface MsaCoverage {
 
 /** Gap/padding token in these MSA matrices; 0-20 are residue types. */
 const MSA_GAP_TOKEN = 21;
+const MSA_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX-";
 
 /** Rows kept for the coverage bitmap. Deeper alignments are strided down. */
 export const MAX_MSA_ROWS = 2048;
@@ -178,116 +242,78 @@ export function findMsaArtifact(
 
 export function findChainwiseArtifact(
   files: readonly ResultFileRef[],
-  metric: "ipsae" | PredictionMetric
+  metric: "ipsae" | PredictionMetric,
+  structure?: StructureArtifact | null
 ): ResultFileRef | null {
+  const stem = structureStem(structure);
   const suffix = `_chainwise_${metric}.tsv`;
-  return (
+  const find = (ending: string) =>
     files.find((file) =>
-      filenameCandidates(file).some((name) => name.endsWith(suffix))
-    ) ?? null
+      stem
+        ? basename(file.key).toLowerCase() === `${stem}${ending}`
+        : filenameCandidates(file).some((name) => name.endsWith(ending))
+    );
+  return (
+    find(suffix) ?? (metric === "iptm" ? find("_chainwise.tsv") : null) ?? null
   );
-}
-
-/**
- * How many PAE rows a structure should have: one per polymer residue, one per
- * ligand atom. Lets a run be checked against its matrix before the viewer loads.
- *
- * Returns null when the text yields no atoms, so an unreadable file is left to
- * the viewer to report rather than judged here.
- */
-export function countStructureTokens(
-  text: string,
-  format: StructureFormat
-): number | null {
-  const residues = new Set<string>();
-  let ligandAtoms = 0;
-  let columns: string[] | null = null;
-
-  for (const line of text.split("\n")) {
-    if (format === "mmcif" && line.startsWith("_atom_site.")) {
-      columns ??= [];
-      columns.push(line.trim().slice("_atom_site.".length));
-      continue;
-    }
-
-    const isAtom = line.startsWith("ATOM");
-    if (!isAtom && !line.startsWith("HETATM")) {
-      // Only the first model counts; the rest repeat the same tokens.
-      if (line.startsWith("ENDMDL")) break;
-      continue;
-    }
-
-    const key =
-      format === "mmcif"
-        ? mmcifResidueKey(line, columns)
-        : `${line.slice(21, 22)}:${line.slice(22, 27).trim()}`;
-    if (key === null) continue;
-
-    if (isAtom) residues.add(key);
-    else ligandAtoms++;
-  }
-
-  const total = residues.size + ligandAtoms;
-  return total > 0 ? total : null;
-}
-
-/** `<chain>:<seq>` from an mmCIF atom row, using the loop's own column order. */
-function mmcifResidueKey(
-  line: string,
-  columns: string[] | null
-): string | null {
-  if (!columns) return null;
-  const cells = line.trim().split(/\s+/);
-  const chain = columns.indexOf("auth_asym_id");
-  const seq = columns.indexOf("auth_seq_id");
-  if (chain < 0 || seq < 0 || chain >= cells.length || seq >= cells.length) {
-    return null;
-  }
-  return `${cells[chain]}:${cells[seq]}`;
 }
 
 /**
  * `A:B\t0.39` rows, highest first. One column per model, named by the header
  * (`\t0`, or `\t1..\t5` for ColabFold); the lowest index is the model on screen.
  */
-export function parseChainPairScores(text: string): ChainPairScore[] {
+export function parseChainPairScores(
+  text: string,
+  unorderedPairs = false,
+  expectedRank?: number
+): ChainPairScore[] {
   const rows = text.split(/\r?\n/);
-  const valueColumn = topRankedColumn(rows);
+  const valueColumn = topRankedColumn(rows, expectedRank);
+  if (valueColumn === null) return [];
   const scores: ChainPairScore[] = [];
+  const reported = new Set<string>();
 
   for (const row of rows) {
     const cells = row.split(/\t/).map((cell) => cell.trim());
     const pair = cells[0];
-    if (!pair || !pair.includes(":")) continue;
+    if (!pair || !/^[^:]+:[^:]+$/.test(pair)) continue;
+    reported.add(pair);
 
     const score = cells[valueColumn];
     if (!score) continue;
     const value = Number(score);
-    if (!Number.isFinite(value)) continue;
+    if (!isConfidenceScore(value)) continue;
     scores.push({ pair, value });
   }
 
+  if (unorderedPairs) {
+    for (const { pair, value } of [...scores]) {
+      const [first, second] = pair.split(":");
+      const reverse = `${second}:${first}`;
+      if (!reported.has(reverse)) scores.push({ pair: reverse, value });
+    }
+  }
   return scores.sort((a, b) => b.value - a.value);
 }
 
-/** The lowest-numbered model's column, or the first value column. */
-function topRankedColumn(rows: readonly string[]): number {
+/** The top model's column. A legacy file can have one unlabeled score per pair. */
+function topRankedColumn(
+  rows: readonly string[],
+  expectedRank: number | undefined
+): number | null {
   for (const row of rows) {
     const cells = row.split(/\t/);
     // The header is the one row with no pair label.
     if (cells.length < 2 || cells[0].trim()) continue;
 
-    const models = cells.slice(1).map((cell) => Number(cell.trim()));
-    if (!models.length || !models.every((model) => Number.isFinite(model))) {
-      break;
-    }
-    let best = 0;
-    models.forEach((model, index) => {
-      if (model < models[best]) best = index;
-    });
-    return best + 1;
+    const ranks = cells.slice(1).map((cell) => parseRank(cell.trim()));
+    const rank = expectedRank ?? (ranks.includes(0) ? 0 : 1);
+    const index = ranks.indexOf(rank);
+    if (index >= 0) return index + 1;
+    if (ranks.some((value) => value !== null)) return null;
+    break;
   }
-  return 1;
+  return rows.some((row) => row.split("\t").length > 2) ? null : 1;
 }
 
 export interface ChainPairMatrix {
@@ -301,8 +327,8 @@ export interface ChainPairMatrix {
 }
 
 /**
- * Row against column, filling only the directions the file lists — ipTM gives both
- * and they differ, ipSAE gives one. The diagonal is always empty.
+ * Row against column, filling only the directions the file lists.
+ * The diagonal is always empty.
  */
 export function buildChainPairMatrix(
   scores: readonly ChainPairScore[]
@@ -342,12 +368,17 @@ export function parseMsaCoverage(text: string): MsaCoverage {
     throw new Error("The MSA file is empty.");
   }
 
-  const length = splitCells(firstLine.content).length;
+  const hasSpans = firstLine.content.startsWith("#spans\t");
+  const data = hasSpans ? readLine(text, firstLine.end) : firstLine;
+  if (!data) throw new Error("The MSA file contains no data rows.");
+
+  const length = splitCells(data.content).length;
   if (length === 0) {
     throw new Error("The MSA file contains no residue positions.");
   }
 
-  const totalRows = countDataLines(text, firstLine.start);
+  const columns = hasSpans ? expandMsaColumns(firstLine.content, length) : null;
+  const totalRows = countDataLines(text, data.start);
   const stride = Math.max(1, Math.ceil(totalRows / MAX_MSA_ROWS));
   const keptRows = Math.ceil(totalRows / stride);
 
@@ -357,23 +388,25 @@ export function parseMsaCoverage(text: string): MsaCoverage {
   // Row 0 is the query; every other row's identity is measured against it.
   const query = new Int16Array(length).fill(MSA_GAP_TOKEN);
 
-  let cursor = firstLine.start;
+  let cursor = data.start;
   let row = 0;
   let keptRow = 0;
   let col = 0;
   let keepingRow = true;
-  let aligned = 0;
   let matches = 0;
 
   const finishRow = () => {
+    if (col !== length)
+      throw new Error(
+        `The MSA row ${row + 1} must contain ${length} positions.`
+      );
     if (keepingRow && keptRow < keptRows) {
-      identity[keptRow] = aligned > 0 ? matches / aligned : 0;
+      identity[keptRow] = matches / length;
       keptRow++;
     }
     row++;
     keepingRow = row % stride === 0;
     col = 0;
-    aligned = 0;
     matches = 0;
   };
 
@@ -392,17 +425,22 @@ export function parseMsaCoverage(text: string): MsaCoverage {
     }
 
     const end = scanNumberEnd(text, cursor);
-    if (col < length) {
-      const token = Number(text.slice(cursor, end));
-      if (row === 0) query[col] = token;
-      if (token < MSA_GAP_TOKEN) {
-        perPosition[col]++;
-        aligned++;
-        if (token === query[col]) matches++;
-        if (keepingRow && keptRow < keptRows) {
-          covered[keptRow * length + col] = 1;
-        }
-      }
+    const token = Number(text.slice(cursor, end));
+    if (!Number.isInteger(token) || token < 0 || token > MSA_GAP_TOKEN) {
+      throw new Error(
+        `The MSA row ${row + 1} contains an invalid residue token.`
+      );
+    }
+    if (col >= length)
+      throw new Error(
+        `The MSA row ${row + 1} must contain ${length} positions.`
+      );
+    if (row === 0) query[col] = token;
+    // ProteinFold compares the full aligned row, including gap-gap matches.
+    if (token === query[col]) matches++;
+    if (token !== MSA_GAP_TOKEN) {
+      perPosition[col]++;
+      if (keepingRow && keptRow < keptRows) covered[keptRow * length + col] = 1;
     }
 
     col++;
@@ -411,16 +449,106 @@ export function parseMsaCoverage(text: string): MsaCoverage {
   if (col > 0) finishRow();
 
   const sequences = Math.min(keptRow, keptRows);
-  const sorted = sortRowsByIdentity(covered, identity, sequences, length);
-
-  return {
+  const coverage = {
     totalSequences: row,
     sequences,
     length,
-    covered: sorted.covered,
+    query: Array.from(query, (token) => MSA_ALPHABET[token]).join(""),
+    hasChainSpans: hasSpans,
     perPosition,
-    identity: sorted.identity,
+    ...sortRowsByIdentity(covered, identity, sequences, length),
   };
+  return columns ? remapMsaColumns(coverage, columns) : coverage;
+}
+
+/** Legacy ColabFold exports one span per unique sequence, in query order. */
+export function expandColabfoldMsaCopies(
+  coverage: MsaCoverage,
+  residues: readonly ResidueRef[]
+): MsaCoverage {
+  if (coverage.hasChainSpans || coverage.length >= residues.length)
+    return coverage;
+
+  let query = "";
+  const offsets = new Map<string, number>();
+  const columns: number[] = [];
+  for (const { start, end } of buildChainSegments(residues)) {
+    const sequence = residues
+      .slice(start, end + 1)
+      .map(({ code }) => (code?.length === 1 ? code : "?"))
+      .join("");
+    let offset = offsets.get(sequence);
+    if (offset === undefined) {
+      offset = query.length;
+      offsets.set(sequence, offset);
+      query += sequence;
+    }
+    for (let index = 0; index < sequence.length; index++) {
+      columns.push(offset + index);
+    }
+  }
+  return query === coverage.query
+    ? remapMsaColumns(coverage, columns)
+    : coverage;
+}
+
+function remapMsaColumns(
+  coverage: MsaCoverage,
+  columns: readonly number[]
+): MsaCoverage {
+  const length = columns.length;
+  const covered = new Uint8Array(coverage.sequences * length);
+  for (let row = 0; row < coverage.sequences; row++) {
+    const source = row * coverage.length;
+    const target = row * length;
+    columns.forEach((col, index) => {
+      covered[target + index] = coverage.covered[source + col];
+    });
+  }
+  return {
+    ...coverage,
+    length,
+    query: columns.map((col) => coverage.query[col]).join(""),
+    covered,
+    perPosition: Uint32Array.from(columns, (col) => coverage.perPosition[col]),
+  };
+}
+
+/** ProteinFold stores one alignment span per entity and one display span per copy. */
+function expandMsaColumns(header: string, width: number): number[] {
+  const [, lengthsField, entitiesField] = header.split("\t");
+  const lengths = lengthsField?.split(",").map(Number) ?? [];
+  const entities = entitiesField?.split(",").map(Number) ?? [];
+  const entityLengths = new Map<number, number>();
+  const error = new Error("The MSA chain spans do not match the alignment.");
+  if (!lengths.length || lengths.length !== entities.length) throw error;
+
+  lengths.forEach((length, index) => {
+    const entity = entities[index];
+    if (
+      !Number.isSafeInteger(length) ||
+      length <= 0 ||
+      !Number.isSafeInteger(entity) ||
+      entity < 0 ||
+      (entityLengths.has(entity) && entityLengths.get(entity) !== length)
+    )
+      throw error;
+    entityLengths.set(entity, length);
+  });
+
+  const offsets: number[] = [];
+  let columns = 0;
+  for (let entity = 0; entity < entityLengths.size; entity++) {
+    const length = entityLengths.get(entity);
+    if (length === undefined) throw error;
+    offsets.push(columns);
+    columns += length;
+  }
+  if (columns !== width) throw error;
+
+  return lengths.flatMap((length, index) =>
+    Array.from({ length }, (_, col) => offsets[entities[index]] + col)
+  );
 }
 
 /** Most-similar-first, which is what makes the image a gradient not a noisy band. */
@@ -434,14 +562,12 @@ function sortRowsByIdentity(
     (a, b) => identity[b] - identity[a]
   );
 
-  const sortedCovered = new Uint8Array(covered.length);
+  const sortedCovered = new Uint8Array(sequences * length);
   const sortedIdentity = new Float32Array(identity.length);
 
   order.forEach((from, to) => {
-    sortedCovered.set(
-      covered.subarray(from * length, (from + 1) * length),
-      to * length
-    );
+    const start = from * length;
+    sortedCovered.set(covered.subarray(start, start + length), to * length);
     sortedIdentity[to] = identity[from];
   });
 
@@ -451,38 +577,60 @@ function sortRowsByIdentity(
 /** ipTM only exists for multimers, so a missing file is expected, not an error. */
 export function findMetricArtifact(
   files: readonly ResultFileRef[],
-  metric: PredictionMetric
+  metric: PredictionMetric,
+  structure?: StructureArtifact | null
 ): ResultFileRef | null {
+  const stem = structureStem(structure);
   const suffix = `_${metric}.tsv`;
   for (const file of files) {
+    if (stem) {
+      if (basename(file.key).toLowerCase() === `${stem}${suffix}`) return file;
+      continue;
+    }
     const candidates = filenameCandidates(file);
-    // Chainwise in any field rules the file out as the global score.
-    if (candidates.some((name) => name.includes("chainwise"))) continue;
+    if (candidates.some((name) => name.endsWith(`_chainwise${suffix}`)))
+      continue;
     if (candidates.some((name) => name.endsWith(suffix))) return file;
   }
   return null;
 }
 
-/** `0\t0.274` rows; model 0 is the one on screen. Falls back to the first row. */
-export function parseModelScore(text: string): number | null {
-  let fallback: number | null = null;
-
+/** Read rank labels separately from the confidence values they identify. */
+export function parseModelScores(text: string) {
+  const ranked = new Map<number, number | null>();
+  const scalars: number[] = [];
   for (const line of text.split(/\r?\n/)) {
-    const cells = splitCells(line);
-    if (cells.length === 0) continue;
-
-    const value = Number(cells[cells.length - 1]);
-    if (!Number.isFinite(value)) continue;
-
-    if (cells.length === 1) {
-      if (fallback === null) fallback = value;
-      continue;
+    if (!line.trim()) continue;
+    const cells = /[\t,]/.test(line)
+      ? line.split(/[\t,]/).map((cell) => cell.trim())
+      : splitCells(line);
+    if (cells.length >= 2) {
+      const rank = parseRank(cells[0]);
+      if (rank === null) continue;
+      const value = cells[1] ? Number(cells[1]) : NaN;
+      ranked.set(rank, isConfidenceScore(value) ? value : null);
+    } else {
+      const value = Number(cells[0]);
+      if (isConfidenceScore(value)) scalars.push(value);
     }
-    if (Number(cells[0]) === 0) return value;
-    if (fallback === null) fallback = value;
   }
 
-  return fallback;
+  const topRank = ranked.has(0) ? 0 : ranked.has(1) ? 1 : undefined;
+  return {
+    topRank,
+    scoreForRank: (rank: number | undefined = topRank) => {
+      if (!ranked.size) return scalars.length === 1 ? scalars[0] : null;
+      return rank === undefined ? null : (ranked.get(rank) ?? null);
+    },
+  };
+}
+
+function parseRank(text: string): number | null {
+  return /^\d+$/.test(text) ? Number(text) : null;
+}
+
+function isConfidenceScore(value: number): boolean {
+  return value >= 0 && value <= 1;
 }
 
 /**
@@ -546,6 +694,8 @@ export function parsePaeMatrix(text: string): PaeMatrix {
     }
 
     if (col >= 0) {
+      if (value < 0)
+        throw new Error("The PAE matrix contains a negative error value.");
       if (col >= size) {
         throw new Error(
           `Row ${row + 1} of the PAE matrix has more than ${size} values.`
@@ -580,7 +730,51 @@ export function parsePaeMatrix(text: string): PaeMatrix {
     throw new Error(`The PAE matrix has ${row} rows, expected ${size}.`);
   }
 
-  return { size, values, min, max, mean: total / values.length };
+  const chainSegments = readPaeChainSegments(text, dataStart, size);
+  return { size, values, min, max, mean: total / values.length, chainSegments };
+}
+
+function readPaeChainSegments(
+  text: string,
+  dataStart: number,
+  size: number
+): ChainSegment[] | undefined {
+  const header = text.slice(0, dataStart).trim();
+  const prefix = "# token_chains\t";
+  if (!header.startsWith(prefix)) return;
+  const field = header.slice(prefix.length);
+  // The exporter uses a TSV writer, which quotes and escapes the JSON field.
+  const json = field.startsWith('"')
+    ? field.slice(1, -1).replaceAll('""', '"')
+    : field;
+  const error = new Error("The PAE chain metadata does not match the matrix.");
+  let runs: unknown;
+  try {
+    runs = JSON.parse(json);
+  } catch {
+    throw error;
+  }
+  if (!Array.isArray(runs)) throw error;
+  let start = 0;
+  const segments: ChainSegment[] = [];
+  for (const run of runs) {
+    if (
+      !Array.isArray(run) ||
+      run.length !== 2 ||
+      typeof run[0] !== "string" ||
+      !run[0] ||
+      typeof run[1] !== "number" ||
+      !Number.isSafeInteger(run[1]) ||
+      run[1] <= 0 ||
+      run[1] > size - start
+    )
+      throw error;
+    const next = start + run[1];
+    segments.push({ chain: run[0], start, end: next - 1 });
+    start = next;
+  }
+  if (start !== size) throw error;
+  return segments;
 }
 
 const NEWLINE = 10;
@@ -726,14 +920,54 @@ export function buildResidueLookup(
  * selects whole residues, so every atom of a ligand shares one token.
  */
 export function formatResidueToken(residue: ResidueRef): string {
-  return `${residue.chain}${residue.seq}`;
+  // Keep A12 readable and distinguish chain A1, residue 2 from chain A, residue 12.
+  const chain = /^[A-Za-z]+$/.test(residue.chain)
+    ? residue.chain
+    : `${encodeURIComponent(residue.chain)}:`;
+  return `${chain}${residue.seq}`;
 }
 
-/** How a token reads on screen. Ligand atoms share a seq, so they use their name. */
-export function formatTokenLabel(residue: ResidueRef): string {
-  return residue.atom
-    ? `${residue.chain}:${residue.atom}`
-    : `${residue.chain}${residue.seq}`;
+export function parseSelectionToken(token: string) {
+  const match = token.match(/^([A-Za-z]+|[^,:]*:)(-?\d+)(?:-\1(-?\d+))?$/);
+  if (!match) return null;
+  const resStart = Number(match[2]);
+  const resEnd = Number(match[3] ?? match[2]);
+  if (!Number.isSafeInteger(resStart) || !Number.isSafeInteger(resEnd))
+    return null;
+  try {
+    const chain = match[1].endsWith(":")
+      ? decodeURIComponent(match[1].slice(0, -1))
+      : match[1];
+    return { chain, resStart, resEnd };
+  } catch {
+    return null;
+  }
+}
+
+/** Shift removes a fully selected range and adds a partially selected one. */
+export function updateResidueSelection(
+  current: readonly number[],
+  indices: readonly number[],
+  shift: boolean
+): number[] {
+  const selected = new Set(shift ? current : []);
+  const remove = shift && indices.every((index) => selected.has(index));
+  for (const index of indices) {
+    if (remove) selected.delete(index);
+    else selected.add(index);
+  }
+  return [...selected].sort((a, b) => a - b);
+}
+
+/** Contiguous display bands, keeping the gaps in a disjoint selection visible. */
+export function selectionBands(indices: Iterable<number>) {
+  const bands: { start: number; end: number }[] = [];
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const last = bands[bands.length - 1];
+    if (last && index === last.end + 1) last.end = index;
+    else bands.push({ start: index, end: index });
+  }
+  return bands;
 }
 
 /** Group an ordered residue list into contiguous per-chain segments. */
@@ -753,88 +987,39 @@ export function buildChainSegments(
   return segments;
 }
 
+/** Group selected tokens by consecutive residue number, counting ligand atoms once. */
+export function selectedResidueRanges(
+  indices: readonly number[],
+  residues: readonly ResidueRef[]
+) {
+  const ranges: { first: ResidueRef; last: ResidueRef; count: number }[] = [];
+  for (const index of [...new Set(indices)].sort((a, b) => a - b)) {
+    const residue = residues[index];
+    if (!residue) continue;
+    const range = ranges.at(-1);
+    if (range && range.last.chain === residue.chain) {
+      if (range.last.seq === residue.seq) continue;
+      if (range.last.seq + 1 === residue.seq) {
+        range.last = residue;
+        range.count++;
+        continue;
+      }
+    }
+    ranges.push({ first: residue, last: residue, count: 1 });
+  }
+  return ranges;
+}
+
 /** Collapse sorted indices into `A12-A20` / `A56` tokens for the Mol* viewer. */
 export function residueIndicesToTokens(
   indices: readonly number[],
   residues: readonly ResidueRef[]
 ): string[] {
-  const tokens: string[] = [];
-  const sorted = [...new Set(indices)]
-    .filter((index) => index >= 0 && index < residues.length)
-    .sort((a, b) => a - b);
-
-  let runStart: ResidueRef | null = null;
-  let runEnd: ResidueRef | null = null;
-
-  const flush = () => {
-    if (!runStart || !runEnd) return;
-    tokens.push(
-      runStart.seq === runEnd.seq
-        ? formatResidueToken(runStart)
-        : `${formatResidueToken(runStart)}-${formatResidueToken(runEnd)}`
-    );
-    runStart = null;
-    runEnd = null;
-  };
-
-  for (const index of sorted) {
-    const residue = residues[index];
-    // A ligand's atoms all resolve to the same residue token, so repeats of the
-    // one already open are folded into it rather than emitted again.
-    if (
-      runEnd &&
-      runEnd.chain === residue.chain &&
-      runEnd.seq === residue.seq
-    ) {
-      continue;
-    }
-
-    const continues =
-      runEnd !== null &&
-      runEnd.chain === residue.chain &&
-      runEnd.seq + 1 === residue.seq;
-
-    if (continues) {
-      runEnd = residue;
-    } else {
-      flush();
-      runStart = residue;
-      runEnd = residue;
-    }
-  }
-  flush();
-
-  return tokens;
-}
-
-/** Parse the `A42,B11` / `A12-A14` token format the Mol* viewer emits. */
-export function tokensToResidueIndices(
-  tokenString: string,
-  lookup: ReadonlyMap<string, readonly number[]>
-): number[] {
-  const indices = new Set<number>();
-  const add = (key: string) => {
-    for (const index of lookup.get(key) ?? []) indices.add(index);
-  };
-
-  for (const token of tokenString.split(",")) {
-    const trimmed = token.trim();
-    if (!trimmed) continue;
-
-    const range = trimmed.match(/^([A-Za-z]+)(-?\d+)-([A-Za-z]+)(-?\d+)$/);
-    if (range && range[1] === range[3]) {
-      const from = parseInt(range[2], 10);
-      const to = parseInt(range[4], 10);
-      for (let seq = Math.min(from, to); seq <= Math.max(from, to); seq++) {
-        add(`${range[1]}${seq}`);
-      }
-      continue;
-    }
-
-    add(trimmed);
-  }
-
-  return [...indices].sort((a, b) => a - b);
+  return selectedResidueRanges(indices, residues).map(({ first, last }) =>
+    first === last
+      ? formatResidueToken(first)
+      : `${formatResidueToken(first)}-${formatResidueToken(last)}`
+  );
 }
 
 function basename(pathOrUrl: string): string {

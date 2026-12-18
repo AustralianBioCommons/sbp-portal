@@ -5,15 +5,28 @@ import {
   computed,
   effect,
   input,
+  linkedSignal,
+  output,
   signal,
   untracked,
   viewChild,
   ChangeDetectionStrategy,
 } from "@angular/core";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
-import { heroExclamationCircle } from "@ng-icons/heroicons/outline";
+import { heroExclamationCircle, heroXMark } from "@ng-icons/heroicons/outline";
 import { LoadingComponent } from "../../../../components/loading/loading.component";
-import { MsaCoverage } from "../../shared/prediction-results.utils";
+import { ResidueRangeDirective } from "../../shared/residue-range.directive";
+import {
+  type ChainBand,
+  hexToRgb,
+  SELECTION_INK,
+  SELECTION_LINE,
+  SELECTION_OPACITY,
+} from "../../shared/plot-colors.utils";
+import type {
+  MsaCoverage,
+  ResidueRef,
+} from "../../shared/prediction-results.utils";
 
 const DEPTH_INK = "#030712"; // text-gray-950
 const AXIS_INK = "#101828"; // text-gray-900
@@ -23,6 +36,12 @@ const AXIS_TICK_FONT = '12px system-ui, -apple-system, "Segoe UI", sans-serif'; 
 const AXIS_TITLE_FONT =
   '500 12px system-ui, -apple-system, "Segoe UI", sans-serif'; // text-xs font-medium font-sans
 const SURFACE = "#ffffff"; // bg-white
+
+interface MsaCell {
+  row: number;
+  /** The card can stay under the pointer while the inspected column changes. */
+  pointer?: { column: number; x: number; y: number };
+}
 
 /** Axis gutters on a 12px grid, identical to the PAE matrix. */
 const PADDING = { left: 60, top: 0, right: 0, bottom: 48 };
@@ -45,8 +64,9 @@ const AXIS_TITLE_INSET = 12;
  */
 @Component({
   selector: "app-msa-coverage",
-  imports: [NgIconComponent, LoadingComponent],
-  providers: [provideIcons({ heroExclamationCircle })],
+  imports: [NgIconComponent, LoadingComponent, ResidueRangeDirective],
+  host: { "(document:keydown.escape)": "cell.set(null)" },
+  providers: [provideIcons({ heroExclamationCircle, heroXMark })],
   templateUrl: "./msa-coverage.component.html",
   changeDetection: ChangeDetectionStrategy.Eager,
   styleUrl: "./msa-coverage.component.scss",
@@ -56,7 +76,63 @@ export class MsaCoverageComponent implements OnDestroy {
   loading = input(false);
   errorMessage = input<string | null>(null);
   centered = input(false);
+  private static instanceCount = 0;
+  readonly instructionsId = `msa-coverage-${++MsaCoverageComponent.instanceCount}-instructions`;
+  readonly proteinPositions = input<readonly (readonly number[])[]>([]);
+  readonly chains = input<readonly ChainBand[]>([]);
+  readonly columnResidues = input<readonly ResidueRef[]>([]);
+  readonly cell = linkedSignal({
+    source: this.coverage,
+    computation: (): MsaCell | null => null,
+  });
+  readonly tooltipId = `${this.instructionsId}-cell`;
+  readonly tooltip = computed(() => {
+    const msa = this.coverage();
+    const cell = this.cell();
+    if (!msa || !cell || this.picker()?.drag()) return null;
+    const { pointer, row } = cell;
+    const column = pointer?.column ?? this.picker()?.cursor() ?? 0;
+    const residue = this.linked() ? this.columnResidues()[column] : undefined;
+    const identity = msa.identity[row];
+    return {
+      x: pointer?.x ?? (column + 0.5) / msa.length,
+      y: pointer?.y ?? (row + 0.5) / msa.sequences,
+      keyboard: !pointer,
+      position: residue
+        ? `${residue.chain}:${residue.seq} ${residue.name ?? residue.code ?? ""}`.trim()
+        : `Pos ${column + 1}`,
+      identity: Math.round(identity * 100),
+      detail: msa.covered[row * msa.length + column]
+        ? `Value ${identity.toFixed(2)} · coverage ${msa.perPosition[column]}/${msa.totalSequences}`
+        : "Gap",
+    };
+  });
+  readonly highlightedIndices = input<readonly number[]>([]);
+  readonly selectionChange = output<number[]>();
+  readonly linked = computed(() => {
+    const msa = this.coverage();
+    const columns = this.columnResidues();
+    return (
+      !!msa &&
+      this.proteinPositions().length === msa.length &&
+      columns.length === msa.length &&
+      columns.every(({ code }, index) => code === msa.query[index])
+    );
+  });
+  readonly columnAt = (event: PointerEvent): number | null => {
+    if (!this.linked()) return null;
+    const { left, width } = (
+      event.currentTarget as HTMLElement
+    ).getBoundingClientRect();
+    if (!width) return null;
+    return rasterIndex(
+      (event.clientX - left) / width,
+      width,
+      this.proteinPositions().length
+    );
+  };
 
+  private readonly picker = viewChild(ResidueRangeDirective);
   private readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("plot");
   private readonly wrapperRef = viewChild<ElementRef<HTMLElement>>("wrapper");
 
@@ -69,6 +145,8 @@ export class MsaCoverageComponent implements OnDestroy {
 
   readonly identityGradient = `linear-gradient(to right, ${identityGradientStops()})`;
   readonly identityTicks = ["0.0", "0.2", "0.4", "0.6", "0.8", "1.0"];
+  readonly selectionBorder = `${SELECTION_LINE}px solid ${SELECTION_INK}`;
+  readonly selectionFill = `rgb(${hexToRgb(SELECTION_INK).join(" ")} / ${SELECTION_OPACITY})`;
 
   /** Plot area within the canvas */
   readonly plotRect = computed(() => ({
@@ -77,6 +155,16 @@ export class MsaCoverageComponent implements OnDestroy {
     width: this.plotWidth(),
     height: PLOT_HEIGHT,
   }));
+
+  readonly selectionHandleX = computed(() => {
+    const picker = this.picker();
+    const { left, width } = this.plotRect();
+    if (!picker || picker.drag() || !width || !this.linked()) return null;
+    const last = picker.bands().at(-1);
+    if (!last) return null;
+    const right = ((last.end + 1) / this.proteinPositions().length) * width;
+    return left + clamp(right, 13, width - 13);
+  });
 
   readonly summary = computed(() => {
     const coverage = this.coverage();
@@ -99,6 +187,60 @@ export class MsaCoverageComponent implements OnDestroy {
       this.canvasRef();
       this.scheduleDraw();
     });
+  }
+
+  inspectPointer(event: PointerEvent): void {
+    const msa = this.coverage();
+    if (!msa?.sequences || event.buttons) {
+      this.cell.set(null);
+      return;
+    }
+    const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return;
+    const x = (event.clientX - bounds.left) / bounds.width;
+    const y = (event.clientY - bounds.top) / bounds.height;
+    if (x < 0 || x >= 1 || y < 0 || y >= 1) {
+      this.cell.set(null);
+      return;
+    }
+    const column = rasterIndex(x, bounds.width, msa.length);
+    const row = rasterIndex(y, bounds.height, msa.sequences);
+    const anchor =
+      event.target instanceof Element &&
+      event.target.closest('[role="tooltip"]')
+        ? this.cell()?.pointer
+        : undefined;
+    this.cell.set({
+      row,
+      pointer: { column, x: anchor?.x ?? x, y: anchor?.y ?? y },
+    });
+  }
+
+  inspectKeyboard(event?: KeyboardEvent): void {
+    const msa = this.coverage();
+    if (!msa?.sequences) return;
+    if (event?.key === "Escape") {
+      this.cell.set(null);
+      return;
+    }
+    let row = this.cell()?.row ?? 0;
+    if (event?.key === "PageDown" || event?.key === "PageUp") {
+      event.preventDefault();
+      row += event.key === "PageDown" ? 1 : -1;
+    } else if (
+      event &&
+      ![
+        "ArrowLeft",
+        "ArrowRight",
+        "ArrowUp",
+        "ArrowDown",
+        "Home",
+        "End",
+      ].includes(event.key)
+    ) {
+      return;
+    }
+    this.cell.set({ row: clamp(row, 0, msa.sequences - 1) });
   }
 
   ngOnDestroy(): void {
@@ -199,7 +341,7 @@ export class MsaCoverageComponent implements OnDestroy {
     ctx.save();
     ctx.fillStyle = SURFACE;
     ctx.fillRect(PADDING.left, PADDING.top, width, PLOT_HEIGHT);
-    ctx.imageSmoothingEnabled = coverage.sequences > PLOT_HEIGHT;
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       base,
       0,
@@ -374,6 +516,18 @@ function axisTicks(max: number, count: number): number[] {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
+}
+
+/** Downsampled rows and columns are drawn from the centre of each canvas pixel. */
+function rasterIndex(fraction: number, size: number, count: number): number {
+  if (fraction < 0) return 0;
+  if (fraction >= 1) return count - 1;
+  const pixels = Math.max(
+    1,
+    Math.round(size * Math.min(window.devicePixelRatio || 1, 2))
+  );
+  const pixel = Math.min(Math.floor(fraction * pixels), pixels - 1);
+  return Math.floor(((pixel + 0.5) * count) / pixels);
 }
 
 /**

@@ -14,17 +14,160 @@
 } @else if (loading()) {
   <app-loading message="Loading alignment..." [inline]="true"></app-loading>
 } @else if (coverage(); as msa) {
+  <p [id]="instructionsId" class="mb-2 text-xs text-gray-600">
+    @if (linked()) {
+      Click or drag across positions to select. Hold Shift to add or remove
+      them. Use Enter to select, Shift with arrows to select a range, and Escape
+      to clear.
+    } @else {
+      Cross-highlighting requires the alignment query to match the protein
+      sequence in the structure.
+    }
+    Use Left and Right to inspect positions and Page Up or Page Down to inspect
+    rows.
+  </p>
   <div #wrapper class="w-full overflow-hidden">
-    <div class="w-fit space-y-6" [class.mx-auto]="centered()">
-      <canvas
-        #plot
-        class="block"
-        role="img"
-        [attr.aria-label]="summary()"
-      ></canvas>
+    <div class="w-fit" [class.mx-auto]="centered()">
+      @if (linked() && chains().length) {
+        <ol
+          class="flex list-none"
+          aria-label="MSA protein chains"
+          [style.margin-left.px]="plotRect().left"
+          [style.width.px]="plotRect().width"
+        >
+          @for (band of chains(); track band.start) {
+            @let range =
+              band.start === band.end
+                ? "position " + (band.start + 1)
+                : "positions " + (band.start + 1) + "–" + (band.end + 1);
+            @let label = "Chain " + band.chain + ", " + range;
+            <li
+              class="min-w-0 truncate text-center text-xs leading-[18px] font-semibold"
+              [style.width.%]="(100 * (band.end - band.start + 1)) / msa.length"
+              [style.background-color]="band.color"
+              [style.color]="band.ink"
+              [title]="label"
+            >
+              <span aria-hidden="true">{{ band.chain }}</span>
+              <span class="sr-only">{{ label }}</span>
+            </li>
+          }
+        </ol>
+      }
+      <div class="relative">
+        <canvas
+          #plot
+          class="block"
+          role="img"
+          [attr.aria-label]="summary()"
+        ></canvas>
+        <div
+          #surface
+          #picker="residueRange"
+          tabindex="0"
+          class="@container-size absolute focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-700"
+          [class.cursor-crosshair]="linked()"
+          [class.touch-none]="linked()"
+          [style.left.px]="plotRect().left"
+          [style.top.px]="plotRect().top"
+          [style.width.px]="plotRect().width"
+          [style.height.px]="plotRect().height"
+          [appResidueRange]="linked() ? proteinPositions() : []"
+          [positionCount]="msa.length"
+          [positionAt]="columnAt"
+          [highlightedIndices]="highlightedIndices()"
+          (selectionChange)="selectionChange.emit($event)"
+          [attr.role]="linked() ? 'slider' : 'application'"
+          aria-label="MSA residue position"
+          [attr.aria-valuemin]="linked() ? 1 : null"
+          [attr.aria-describedby]="
+            tooltip() ? instructionsId + ' ' + tooltipId : instructionsId
+          "
+          [attr.aria-valuemax]="linked() ? msa.length : null"
+          [attr.aria-valuenow]="linked() ? picker.cursor() + 1 : null"
+          [attr.aria-valuetext]="
+            linked()
+              ? 'Position ' +
+                (picker.cursor() + 1) +
+                (picker.marked().has(picker.cursor())
+                  ? ', selected'
+                  : ', unselected')
+              : null
+          "
+          (pointermove)="inspectPointer($event)"
+          (pointerleave)="
+            $event.pointerType !== 'touch' && cell()?.pointer && cell.set(null)
+          "
+          (pointerdown)="cell.set(null)"
+          (pointerup)="inspectPointer($event)"
+          (pointercancel)="cell.set(null)"
+          (focus)="surface.matches(':focus-visible') && inspectKeyboard()"
+          (keydown)="inspectKeyboard($event)"
+          (blur)="cell.set(null)"
+        >
+          @if (linked()) {
+            @for (band of chains(); track band.start) {
+              @if (band.start > 0) {
+                <span
+                  aria-hidden="true"
+                  class="pointer-events-none absolute inset-y-0 border-l border-gray-900"
+                  [style.left.%]="(100 * band.start) / msa.length"
+                ></span>
+              }
+            }
+            @for (band of picker.bands(); track band.start) {
+              <span
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0 min-w-px shadow-[inset_0_0_0_1px_white]"
+                [style.border]="selectionBorder"
+                [style.background-color]="selectionFill"
+                [style.left.%]="(100 * band.start) / msa.length"
+                [style.width.%]="
+                  (100 * (band.end - band.start + 1)) / msa.length
+                "
+              ></span>
+            }
+            @if (tooltip()?.keyboard) {
+              <span
+                aria-hidden="true"
+                class="msa-cursor pointer-events-none absolute inset-y-0 min-w-px border-x-2 border-dashed border-black bg-white/50"
+                [style.left.%]="(100 * picker.cursor()) / msa.length"
+                [style.width.%]="100 / msa.length"
+              ></span>
+            }
+          }
+          @if (tooltip(); as tip) {
+            <div
+              role="tooltip"
+              [id]="tooltipId"
+              class="absolute top-0 left-0 z-30 w-max max-w-[calc(100%-8px)] translate-x-[clamp(4px,var(--pointer-x)_+_14px,100cqw_-_100%_-_4px)] translate-y-[clamp(4px,var(--pointer-y)_-_100%_-_10px,100cqh_-_100%_-_4px)] rounded-md border bg-white px-2.5 py-1.5 text-xs wrap-break-word text-gray-600 tabular-nums shadow-md"
+              [style.--pointer-x]="100 * tip.x + 'cqw'"
+              [style.--pointer-y]="100 * tip.y + 'cqh'"
+              [attr.aria-live]="tip.keyboard ? 'polite' : 'off'"
+            >
+              <div class="font-semibold text-gray-900">
+                {{ tip.position }} — {{ tip.identity }}% identity
+              </div>
+              <div>{{ tip.detail }}</div>
+            </div>
+          }
+        </div>
+        @if (selectionHandleX(); as x) {
+          <button
+            type="button"
+            class="absolute z-40 flex size-6 -translate-x-1/2 items-center justify-center rounded-full border border-gray-300 bg-white text-gray-600 shadow-sm transition-all hover:text-gray-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-700"
+            [style.left.px]="x"
+            [style.top.px]="plotRect().top + 1"
+            aria-label="Clear selection"
+            (click)="picker.clearSelection(); cell.set(null)"
+          >
+            <ng-icon name="heroXMark" size="14" aria-hidden="true"></ng-icon>
+          </button>
+        }
+      </div>
 
       <div
-        class="space-y-2"
+        class="mt-6 space-y-2"
         [style.margin-left.px]="plotRect().left"
         [style.width.px]="plotRect().width"
       >

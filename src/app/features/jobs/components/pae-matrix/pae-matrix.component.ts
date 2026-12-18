@@ -7,6 +7,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -15,6 +16,14 @@ import {
 } from "@angular/core";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import { heroExclamationCircle, heroXMark } from "@ng-icons/heroicons/outline";
+import { Color } from "molstar/lib/mol-util/color/color";
+import {
+  contrastInk,
+  hexToRgb,
+  SELECTION_INK,
+  SELECTION_LINE,
+  SELECTION_OPACITY,
+} from "../../shared/plot-colors.utils";
 import { LoadingComponent } from "../../../../components/loading/loading.component";
 import {
   ChainPairScore,
@@ -22,7 +31,10 @@ import {
   PaeMatrix,
   ResidueRef,
   buildChainSegments,
-  formatTokenLabel,
+  buildResidueLookup,
+  formatResidueToken,
+  selectionBands,
+  updateResidueSelection,
 } from "../../shared/prediction-results.utils";
 
 type MatrixMode = "PAE" | "ipTM" | "ipSAE";
@@ -38,6 +50,16 @@ export interface PaeRegion {
   rowEnd: number;
   colStart: number;
   colEnd: number;
+}
+
+function diagonalBox({
+  start,
+  end,
+}: {
+  start: number;
+  end: number;
+}): PaeRegion {
+  return { rowStart: start, rowEnd: end, colStart: start, colEnd: end };
 }
 
 /** Fixed domain, so plots stay comparable between runs; higher values clamp. */
@@ -62,11 +84,6 @@ const SCORE_RAMP = ["#ede9fe", "#7c3aed", "#312e81"];
 const PAE_LUT = buildColourLut(RAMP);
 const SCORE_LUT = buildColourLut(SCORE_RAMP);
 const CHAIN_BAND = 18;
-
-/** Warm accent for selection, so it never reads as a value on the green ramp. */
-const SELECTION_INK = "#eb6834";
-const SELECTION_LINE = 1.5;
-const SELECTION_OPACITY = 0.22;
 
 const AXIS_INK = "#101828"; // text-gray-900
 const MUTED_INK = "#4a5565"; // text-gray-600
@@ -96,18 +113,18 @@ const MAX_PLOT_SIDE = 460;
 })
 export class PaeMatrixComponent implements OnDestroy {
   matrix = input<PaeMatrix | null>(null);
-  /** Ordered polymer and ligand tokens; index i names row/column i of the matrix. */
+  /** Polymer and ligand tokens in structure order. */
   residues = input<readonly ResidueRef[]>([]);
   chainColors = input<ReadonlyMap<string, string>>(new Map());
   chainIptm = input<readonly ChainPairScore[]>([]);
   chainIpsae = input<readonly ChainPairScore[]>([]);
   chainPtm = input<readonly ChainPairScore[]>([]);
-  /** Residue indices selected in the 3D viewer, drawn as one box. */
+  /** Shared selection in structure token order. */
   highlightedIndices = input<readonly number[]>([]);
   loading = input(false);
   errorMessage = input<string | null>(null);
 
-  /** Emits the residue indices covered by a matrix selection (rows and columns). */
+  /** Emits the structure token indices covered by the selected rows and columns. */
   selectionChange = output<number[]>();
 
   private readonly document = inject(DOCUMENT);
@@ -124,8 +141,6 @@ export class PaeMatrixComponent implements OnDestroy {
     viewChild<ElementRef<HTMLElement>>("tooltipPanel");
   private readonly wrapperRef = viewChild<ElementRef<HTMLElement>>("wrapper");
 
-  /** Committed matrix selection. */
-  readonly region = signal<PaeRegion | null>(null);
   /** Keyboard cursor cell, also updated when a pointer selection starts. */
   readonly cursor = signal<MatrixCell | null>(null);
   /** Show the cursor and score readout while navigating by keyboard. */
@@ -140,13 +155,12 @@ export class PaeMatrixComponent implements OnDestroy {
   /** Zero until the container is measured, so the first paint can never be wider
    *  than the space available. */
   private readonly plotSide = signal(0);
-  /** Previous external highlight, so only real changes invalidate a local block. */
-  private lastHighlight: ReadonlySet<number> | null = null;
-  /** A signal so the clear handle can wait for the drag to finish. */
-  private readonly drag = signal<MatrixCell | null>(null);
-  private dragMoved = false;
-  /** Restored when a gesture is cancelled. */
-  private regionBeforeDrag: PaeRegion | null = null;
+  private readonly drag = signal<{
+    pointerId: number;
+    anchor: MatrixCell;
+    shift: boolean;
+    preview: PaeRegion | null;
+  } | null>(null);
   /**
    * Fixed corner a Shift+Arrow selection grows from. Held separately because the
    * region's corners are sorted, so an anchor derived from them would drift when
@@ -161,17 +175,47 @@ export class PaeMatrixComponent implements OnDestroy {
 
   readonly size = computed(() => this.matrix()?.size ?? 0);
 
-  readonly chainSegments = computed<ChainSegment[]>(() =>
-    buildChainSegments(this.residues())
+  private readonly tokenOrder = computed(() => {
+    const matrix = this.matrix();
+    const residues = this.residues();
+    if (!matrix || !matrix.size || residues.length !== matrix.size) return null;
+    if (!matrix.chainSegments) {
+      // Preserve the report's legacy alphabetical chain order for headerless PAE.
+      return residues
+        .map((_, index) => index)
+        .sort((a, b) => residues[a].chain.localeCompare(residues[b].chain));
+    }
+
+    const byChain = new Map<string, number[]>();
+    residues.forEach(({ chain }, index) => {
+      const positions = byChain.get(chain);
+      if (positions) positions.push(index);
+      else byChain.set(chain, [index]);
+    });
+    const order: number[] = [];
+    for (const { chain, start, end } of matrix.chainSegments) {
+      const positions = byChain.get(chain);
+      if (positions?.length !== end - start + 1) return null;
+      order.push(...positions);
+      byChain.delete(chain);
+    }
+    return order;
+  });
+  private readonly matrixResidues = computed(() => {
+    const residues = this.residues();
+    return this.tokenOrder()?.map((index) => residues[index]) ?? [];
+  });
+
+  readonly chainSegments = computed<ChainSegment[]>(
+    () =>
+      this.matrix()?.chainSegments ?? buildChainSegments(this.matrixResidues())
   );
 
   /**
    * Exact, not at-least: a spare residue offsets every index past it, so
    * selections would silently point at the wrong structure residue.
    */
-  readonly interactive = computed(
-    () => this.size() > 0 && this.residues().length === this.size()
-  );
+  readonly interactive = computed(() => this.tokenOrder() !== null);
 
   readonly availableModes = computed(() => {
     const modes: MatrixMode[] = ["PAE"];
@@ -202,14 +246,14 @@ export class PaeMatrixComponent implements OnDestroy {
 
   readonly countMismatch = computed(() => {
     const residueCount = this.residues().length;
-    return residueCount > 0 && this.size() > 0 && residueCount !== this.size();
+    return residueCount > 0 && this.size() > 0 && !this.interactive();
   });
 
   readonly numberByResidue = computed(
     () =>
       this.chainSegments().length === 1 &&
       this.interactive() &&
-      this.residues().every((residue) => !residue.atom)
+      this.matrixResidues().every((residue) => !residue.atom)
   );
 
   readonly axisTicks = computed<{ index: number; label: string }[]>(() => {
@@ -218,7 +262,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
     const step = tickStep(size);
     const byResidue = this.numberByResidue();
-    const residues = this.residues();
+    const residues = this.matrixResidues();
     const ticks: { index: number; label: string }[] = [];
 
     if (byResidue) {
@@ -241,39 +285,59 @@ export class PaeMatrixComponent implements OnDestroy {
     return ticks;
   });
 
-  readonly highlightSet = computed(() => new Set(this.highlightedIndices()));
+  private readonly residueLookup = computed(() =>
+    buildResidueLookup(this.matrixResidues())
+  );
+  readonly highlightSet = computed(
+    () => {
+      const selection = new Set(this.highlightedIndices());
+      const tokens = new Set<number>();
+      this.tokenOrder()?.forEach((index, token) => {
+        if (selection.has(index)) tokens.add(token);
+      });
+      return tokens;
+    },
+    { equal: sameSet }
+  );
 
-  /** Extent of the 3D viewer's selection, drawn as a single box. */
-  readonly highlightBounds = computed<PaeRegion | null>(() => {
-    const size = this.size();
-    const indices = this.highlightedIndices().filter(
-      (index) => index >= 0 && index < size
-    );
-    if (indices.length === 0) return null;
+  readonly highlightBands = computed(() => selectionBands(this.highlightSet()));
 
-    const min = Math.min(...indices);
-    const max = Math.max(...indices);
-    return { rowStart: min, rowEnd: max, colStart: min, colEnd: max };
+  // Other views share residue indices. Only PAE knows the original two-dimensional boxes.
+  private readonly localBoxes = linkedSignal<
+    ReadonlySet<number>,
+    { indices: ReadonlySet<number>; boxes: PaeRegion[] } | null
+  >({
+    source: this.highlightSet,
+    computation: (indices, previous) => {
+      const local = previous?.value;
+      return local && sameSet(indices, local.indices) ? local : null;
+    },
+  });
+  private readonly committedBoxes = computed(
+    () => this.localBoxes()?.boxes ?? this.highlightBands().map(diagonalBox)
+  );
+
+  private readonly residueBoxes = computed(() => {
+    if (!this.interactive()) return [];
+    const drag = this.drag();
+    return drag?.preview
+      ? this.selectionFor(drag.preview, drag.shift).boxes
+      : this.committedBoxes();
   });
 
-  private readonly visibleRegion = computed(() => {
-    const region = this.region() ?? this.highlightBounds();
-    if (region && Math.max(region.rowEnd, region.colEnd) >= this.size()) {
-      return null;
-    }
-    if (!region || !this.scoreMode()) return region;
-    const start = this.fullRegion({
-      row: region.rowStart,
-      col: region.colStart,
-    });
-    const end = this.fullRegion({ row: region.rowEnd, col: region.colEnd });
-    // A residue selection from the PAE view can cover only part of a score box.
-    return start.rowStart === region.rowStart &&
-      start.colStart === region.colStart &&
-      end.rowEnd === region.rowEnd &&
-      end.colEnd === region.colEnd
-      ? region
-      : null;
+  readonly selectionBoxes = computed(() => {
+    const boxes = this.residueBoxes();
+    if (!this.scoreMode()) return boxes;
+    // Only outline whole chain pairs on a chainwise score plot.
+    const chains = this.chainSegments();
+    const chainAt = this.segmentIndex();
+    return boxes.filter(
+      ({ rowStart, rowEnd, colStart, colEnd }) =>
+        chains[chainAt[rowStart]]?.start === rowStart &&
+        chains[chainAt[rowEnd]]?.end === rowEnd &&
+        chains[chainAt[colStart]]?.start === colStart &&
+        chains[chainAt[colEnd]]?.end === colEnd
+    );
   });
 
   readonly activeTooltip = computed(() => {
@@ -304,15 +368,21 @@ export class PaeMatrixComponent implements OnDestroy {
   );
 
   /**
-   * Show the clear handle inside the selection's top-right corner.
+   * Anchor one clear button to the rightmost outlined box.
    * Hide it while dragging and for single-cell selections, where it would cover the cell.
    */
   readonly selectionHandle = computed(() => {
-    const region = this.visibleRegion();
-    const size = this.size();
+    const boxes = this.selectionBoxes();
     const side = this.plotSide();
-    if (!region || this.drag() || size === 0 || side <= 0) return null;
+    if (this.drag() || side <= 0 || !boxes.length) return null;
+    const region = boxes.reduce((rightmost, box) =>
+      box.colEnd > rightmost.colEnd ||
+      (box.colEnd === rightmost.colEnd && box.rowStart < rightmost.rowStart)
+        ? box
+        : rightmost
+    );
     if (
+      boxes.length === 1 &&
       !this.scoreMode() &&
       region.rowStart === region.rowEnd &&
       region.colStart === region.colEnd
@@ -380,7 +450,7 @@ export class PaeMatrixComponent implements OnDestroy {
     if (value === null) return "";
     const score = this.scoreReadout(cursor);
     if (score) return `${score.chains}, ${score.text}.`;
-    return `${this.residueLabel(cursor.row)} and ${this.residueLabel(
+    return `Aligned ${this.residueLabel(cursor.row)}, scored ${this.residueLabel(
       cursor.col
     )}, predicted aligned error ${value.toFixed(2)} angstroms.`;
   });
@@ -398,7 +468,7 @@ export class PaeMatrixComponent implements OnDestroy {
       this.matrix();
       untracked(() => {
         this.setMode("PAE");
-        this.region.set(null);
+        this.localBoxes.set(null);
         this.cursor.set(null);
       });
     });
@@ -419,7 +489,7 @@ export class PaeMatrixComponent implements OnDestroy {
       this.ipsaeByPair();
       this.ptmByPair();
       this.highlightSet();
-      this.region();
+      this.selectionBoxes();
       this.cursor();
       this.keyboardReadout();
       this.plotSide();
@@ -427,30 +497,36 @@ export class PaeMatrixComponent implements OnDestroy {
       this.scheduleDraw();
     });
 
-    // A selection made elsewhere supersedes a stale local block. Only a real
-    // change counts: the highlight lags a local drag by one round trip through
-    // the 3D viewer, and must not wipe it meanwhile.
+    // A selection made elsewhere supersedes an unfinished drag and local boxes.
+    // The report can also echo the selection we just emitted.
     effect(() => {
-      const highlighted = this.highlightSet();
-      const previous = this.lastHighlight;
-      this.lastHighlight = highlighted;
-      if (previous === null || sameSet(previous, highlighted)) return;
-
-      const region = untracked(() => this.region());
-      if (region && !this.regionCoveredBy(region, highlighted)) {
+      this.highlightSet();
+      untracked(() => {
+        if (this.localBoxes()) return;
+        this.onPointerCancel();
         this.keyAnchor = null;
-        this.region.set(null);
-      }
+      });
     });
 
     // A pointer interaction can leave keyboard focus outside the plot.
     effect((onCleanup) => {
       const clear = (event: KeyboardEvent) => {
-        if (event.key !== "Escape" || isTyping(event.target)) return;
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          isTyping(event.target)
+        )
+          return;
         // The plot already handles Escape when it has focus.
         if (event.target === this.surfaceRef()?.nativeElement) return;
         this.tooltip.set(null);
-        if (this.region() || this.drag()) this.clearSelection();
+        if (
+          this.selectionBoxes().length ||
+          this.drag() ||
+          this.highlightSet().size
+        ) {
+          this.clearSelection();
+        }
       };
 
       this.document.addEventListener("keydown", clear);
@@ -473,7 +549,7 @@ export class PaeMatrixComponent implements OnDestroy {
   // ── Pointer interaction ───────────────────────────────────────────────────
 
   onPointerDown(event: PointerEvent): void {
-    if (!this.interactive() || event.button !== 0) return;
+    if (!this.interactive() || event.button !== 0 || this.drag()) return;
     const surface = this.surfaceRef()?.nativeElement;
     if (!surface) return;
     const { left, top } = surface.getBoundingClientRect();
@@ -483,16 +559,19 @@ export class PaeMatrixComponent implements OnDestroy {
     surface.setPointerCapture?.(event.pointerId);
     event.preventDefault();
     this.keyboardReadout.set(false);
-    this.drag.set(cell);
-    // A later Shift+Arrow extends from where the drag began.
-    this.keyAnchor = cell;
+    this.drag.set({
+      pointerId: event.pointerId,
+      anchor: cell,
+      shift: event.shiftKey,
+      preview: null,
+    });
     this.cursor.set(cell);
-    // Keep the committed selection until the gesture moves or completes.
-    this.regionBeforeDrag = this.region();
   }
 
   onPointerMove(event: PointerEvent): void {
     if (!this.interactive()) return;
+    const drag = this.drag();
+    if (drag && drag.pointerId !== event.pointerId) return;
     const cell = this.cellAt(event.offsetX, event.offsetY);
     if (!cell) {
       this.tooltip.set(null);
@@ -500,7 +579,6 @@ export class PaeMatrixComponent implements OnDestroy {
     }
 
     this.keyboardReadout.set(false);
-    const drag = this.drag();
     const previous = this.tooltip();
     const segments = this.segmentIndex();
     if (
@@ -522,41 +600,28 @@ export class PaeMatrixComponent implements OnDestroy {
 
     if (!drag) return;
 
+    const cursor = this.cursor();
+    if (drag.preview && cursor?.row === cell.row && cursor.col === cell.col)
+      return;
     this.cursor.set(cell);
-    if (!this.dragMoved && cell.row === drag.row && cell.col === drag.col)
-      return;
-
-    this.dragMoved = true;
-    this.region.set(this.regionBetween(drag, cell));
+    this.drag.set({ ...drag, preview: this.regionBetween(drag.anchor, cell) });
   }
 
-  onPointerUp(): void {
-    const anchor = this.drag();
-    if (!anchor) return;
+  onPointerUp(event: PointerEvent): void {
+    const drag = this.drag();
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const cell = this.cellAt(event.offsetX, event.offsetY) ?? drag.anchor;
     this.drag.set(null);
 
-    if (!this.dragMoved) {
-      if (this.scoreMode()) {
-        this.region.set(this.fullRegion(anchor));
-        this.emitRegionSelection();
-      } else {
-        this.region.set(this.regionBeforeDrag);
-      }
-      this.regionBeforeDrag = null;
-      return;
-    }
-
-    this.dragMoved = false;
-    this.regionBeforeDrag = null;
-    this.emitRegionSelection();
+    this.cursor.set(cell);
+    this.keyAnchor = drag.anchor;
+    this.emitRegionSelection(this.regionBetween(drag.anchor, cell), drag.shift);
   }
 
-  onPointerCancel(): void {
-    if (!this.drag()) return;
+  onPointerCancel(event?: PointerEvent): void {
+    const drag = this.drag();
+    if (!drag || (event && drag.pointerId !== event.pointerId)) return;
     this.drag.set(null);
-    this.dragMoved = false;
-    this.region.set(this.regionBeforeDrag);
-    this.regionBeforeDrag = null;
     this.tooltip.set(null);
   }
 
@@ -590,8 +655,7 @@ export class PaeMatrixComponent implements OnDestroy {
       this.tooltip.set(null);
       this.keyboardReadout.set(true);
       this.keyAnchor = cursor;
-      this.region.set(this.fullRegion(cursor));
-      this.emitRegionSelection();
+      this.emitRegionSelection(this.fullRegion(cursor), event.shiftKey);
       return;
     }
 
@@ -630,13 +694,14 @@ export class PaeMatrixComponent implements OnDestroy {
 
     const anchor = this.keyAnchor ?? cursor;
     this.keyAnchor = anchor;
-    this.region.set(this.regionBetween(anchor, next));
-    this.emitRegionSelection();
+    this.emitRegionSelection(this.regionBetween(anchor, next));
   }
 
   onFocus(): void {
     this.keyboardReadout.set(true);
-    if (this.scoreMode() && !this.cursor()) this.cursor.set({ row: 0, col: 0 });
+    if (this.interactive() && !this.cursor()) {
+      this.cursor.set({ row: 0, col: 0 });
+    }
   }
 
   onBlur(): void {
@@ -647,7 +712,7 @@ export class PaeMatrixComponent implements OnDestroy {
   clearSelection(restoreFocus = false): void {
     this.onPointerCancel();
     this.keyAnchor = null;
-    this.region.set(null);
+    this.localBoxes.set(null);
     this.selectionChange.emit([]);
     if (restoreFocus) this.surfaceRef()?.nativeElement.focus();
     this.keyboardReadout.set(false);
@@ -657,9 +722,12 @@ export class PaeMatrixComponent implements OnDestroy {
   // ── Labels ────────────────────────────────────────────────────────────────
 
   residueLabel(index: number): string {
-    const residues = this.residues();
-    const residue = residues[index];
-    return residue ? formatTokenLabel(residue) : `Residue ${index + 1}`;
+    const residue = this.matrixResidues()[index];
+    if (!residue) return `Token ${index + 1}`;
+    if (!residue.atom) return `${residue.chain}${residue.seq}`;
+    // The TSV does not identify which ligand atom contributed each PAE token.
+    const name = residue.name ? ` ${residue.name}` : "";
+    return `${residue.chain}:${residue.seq}${name} (token ${index + 1})`;
   }
 
   valueAt(row: number, col: number): number | null {
@@ -687,7 +755,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
   private scoreReadout(cell: MatrixCell) {
     if (!this.scoreMode()) return null;
-    const residues = this.residues();
+    const residues = this.matrixResidues();
     const row = residues[cell.row]?.chain;
     const col = residues[cell.col]?.chain;
     if (row === undefined || col === undefined) return null;
@@ -715,11 +783,19 @@ export class PaeMatrixComponent implements OnDestroy {
         colEnd: col.end,
       };
     }
+    const atomSpan = (index: number) => {
+      const residue = this.matrixResidues()[index];
+      return residue?.atom
+        ? this.residueLookup().get(formatResidueToken(residue))
+        : undefined;
+    };
+    const row = atomSpan(cell.row);
+    const col = atomSpan(cell.col);
     return {
-      rowStart: cell.row,
-      rowEnd: cell.row,
-      colStart: cell.col,
-      colEnd: cell.col,
+      rowStart: row?.[0] ?? cell.row,
+      rowEnd: row?.[row.length - 1] ?? cell.row,
+      colStart: col?.[0] ?? cell.col,
+      colEnd: col?.[col.length - 1] ?? cell.col,
     };
   }
 
@@ -734,10 +810,7 @@ export class PaeMatrixComponent implements OnDestroy {
     };
   }
 
-  private emitRegionSelection(): void {
-    const region = this.region();
-    if (!region) return;
-
+  private regionIndices(region: PaeRegion): Set<number> {
     const indices = new Set<number>();
     for (let row = region.rowStart; row <= region.rowEnd; row++) {
       indices.add(row);
@@ -745,21 +818,50 @@ export class PaeMatrixComponent implements OnDestroy {
     for (let col = region.colStart; col <= region.colEnd; col++) {
       indices.add(col);
     }
-    this.selectionChange.emit([...indices].sort((a, b) => a - b));
+    return indices;
   }
 
-  private regionCoveredBy(
-    region: PaeRegion,
-    highlighted: ReadonlySet<number>
-  ): boolean {
-    if (highlighted.size === 0) return false;
-    for (let row = region.rowStart; row <= region.rowEnd; row++) {
-      if (!highlighted.has(row)) return false;
+  private selectionFor(region: PaeRegion, shift: boolean) {
+    const current = this.localBoxes()?.indices ?? this.highlightSet();
+    const next = updateResidueSelection(
+      [...current],
+      [...this.regionIndices(region)],
+      shift
+    );
+    const indices = new Set(next);
+    let boxes = [region];
+    if (shift) {
+      const previous = this.committedBoxes();
+      if (indices.size > current.size) {
+        boxes = [...previous, region];
+      } else {
+        // Keep intact boxes. Show any surviving residues from a cut box as ranges.
+        const remaining = new Set(
+          next.filter((index) => index >= 0 && index < this.size())
+        );
+        boxes = previous.filter((box) => {
+          const tokens = this.regionIndices(box);
+          if ([...tokens].some((token) => !indices.has(token))) return false;
+          for (const token of tokens) remaining.delete(token);
+          return true;
+        });
+        boxes.push(...selectionBands(remaining).map(diagonalBox));
+      }
     }
-    for (let col = region.colStart; col <= region.colEnd; col++) {
-      if (!highlighted.has(col)) return false;
-    }
-    return true;
+    return { indices, boxes };
+  }
+
+  private emitRegionSelection(region: PaeRegion, shift = false): void {
+    const order = this.tokenOrder();
+    if (!order) return;
+    const selection = this.selectionFor(region, shift);
+    this.localBoxes.set(selection);
+    this.selectionChange.emit(
+      [...selection.indices]
+        .filter((token) => token >= 0 && token < order.length)
+        .map((token) => order[token])
+        .sort((a, b) => a - b)
+    );
   }
 
   private keyStep(
@@ -966,7 +1068,12 @@ export class PaeMatrixComponent implements OnDestroy {
   ): void {
     const offsets = this.plotOffsets();
     const segments = this.chainSegments();
-    const selection = this.visibleRegion();
+    const boxes = this.residueBoxes();
+    const selectedColumns = new Set(
+      segments.filter(({ start, end }) =>
+        boxes.some((box) => box.colStart <= start && box.colEnd >= end)
+      )
+    );
     const [inkR, inkG, inkB] = hexToRgb(SELECTION_INK);
     const missingColor = "#f9fafb";
     const missingRgb = hexToRgb(missingColor);
@@ -980,19 +1087,14 @@ export class PaeMatrixComponent implements OnDestroy {
     for (const row of segments) {
       const y = top + offsets[row.start];
       const height = offsets[row.end + 1] - offsets[row.start];
-      const selectedRow =
-        selection &&
-        row.start >= selection.rowStart &&
-        row.start <= selection.rowEnd;
+      const selectedRow = boxes.some(
+        (box) => box.rowStart <= row.start && box.rowEnd >= row.end
+      );
       for (const col of segments) {
         const value = this.scoreValue(row.chain, col.chain);
-        const selectedCol =
-          selection &&
-          col.start >= selection.colStart &&
-          col.start <= selection.colEnd;
         const tint =
           (selectedRow ? SELECTION_OPACITY : 0) +
-          (selectedCol ? SELECTION_OPACITY : 0);
+          (selectedColumns.has(col) ? SELECTION_OPACITY : 0);
         if (value === undefined && !tint) continue;
 
         const x = left + offsets[col.start];
@@ -1012,7 +1114,7 @@ export class PaeMatrixComponent implements OnDestroy {
         if (value === undefined) continue;
         const text = value.toFixed(4);
         if (height < 16 || ctx.measureText(text).width + 8 > width) continue;
-        ctx.fillStyle = contrastInk(r, g, b);
+        ctx.fillStyle = contrastInk(Color.fromRgb(r, g, b));
         ctx.fillText(text, x + width / 2, y + height / 2);
       }
     }
@@ -1066,7 +1168,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
       if (ctx.measureText(chain).width + 4 > width) continue;
       const center = offset + width / 2;
-      ctx.fillStyle = contrastInk(...hexToRgb(color));
+      ctx.fillStyle = contrastInk(Color.fromHexStyle(color));
       ctx.fillText(chain, left + center, top - CHAIN_BAND / 2);
       ctx.save();
       ctx.translate(left - CHAIN_BAND / 2, top + center);
@@ -1083,52 +1185,54 @@ export class PaeMatrixComponent implements OnDestroy {
     top: number,
     side: number
   ): void {
-    const region = this.visibleRegion();
-    const cursor = this.cursor();
+    const boxes = this.selectionBoxes();
     const offsets = this.plotOffsets();
-
-    if (region) {
-      const x = left + offsets[region.colStart];
-      const y = top + offsets[region.rowStart];
-      const width = left + offsets[region.colEnd + 1] - x;
-      const height = top + offsets[region.rowEnd + 1] - y;
-
-      if (!this.scoreMode()) {
-        ctx.save();
-        ctx.fillStyle = SELECTION_INK;
-        ctx.globalAlpha = SELECTION_OPACITY;
-        ctx.fillRect(left, y, side, height);
-        ctx.fillRect(x, top, width, side);
-        ctx.restore();
+    ctx.save();
+    if (boxes.length && !this.scoreMode()) {
+      ctx.fillStyle = SELECTION_INK;
+      ctx.globalAlpha = SELECTION_OPACITY;
+      // Fill each axis once so overlapping boxes do not darken a shared band.
+      ctx.beginPath();
+      for (const { rowStart, rowEnd } of boxes) {
+        ctx.rect(
+          left,
+          top + offsets[rowStart],
+          side,
+          offsets[rowEnd + 1] - offsets[rowStart]
+        );
       }
-
-      ctx.save();
-      ctx.strokeStyle = SELECTION_INK;
-      ctx.lineWidth = SELECTION_LINE;
-      ctx.strokeRect(
-        x + SELECTION_LINE / 2,
-        y + SELECTION_LINE / 2,
-        Math.max(width - SELECTION_LINE, 1),
-        Math.max(height - SELECTION_LINE, 1)
-      );
-      ctx.restore();
+      ctx.fill();
+      ctx.beginPath();
+      for (const { colStart, colEnd } of boxes) {
+        ctx.rect(
+          left + offsets[colStart],
+          top,
+          offsets[colEnd + 1] - offsets[colStart],
+          side
+        );
+      }
+      ctx.fill();
     }
 
-    if (cursor && this.keyboardReadout() && (!region || this.scoreMode())) {
-      const box = this.fullRegion(cursor);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = SELECTION_INK;
+    ctx.lineWidth = SELECTION_LINE;
+    const cursor = this.cursor();
+    const outlines =
+      cursor && this.keyboardReadout()
+        ? [...boxes, this.fullRegion(cursor)]
+        : boxes;
+    for (const box of outlines) {
       const x = offsets[box.colStart];
       const y = offsets[box.rowStart];
-      ctx.save();
-      ctx.strokeStyle = SELECTION_INK;
-      ctx.lineWidth = SELECTION_LINE;
       ctx.strokeRect(
         left + x + SELECTION_LINE / 2,
         top + y + SELECTION_LINE / 2,
         Math.max(offsets[box.colEnd + 1] - x - SELECTION_LINE, 1),
         Math.max(offsets[box.rowEnd + 1] - y - SELECTION_LINE, 1)
       );
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   private drawAxes(
@@ -1271,21 +1375,4 @@ function buildColourLut(ramp: readonly string[]): Uint8Array {
   }
 
   return lut;
-}
-
-function hexToRgb(hex: string): [number, number, number] {
-  const value = parseInt(hex.slice(1), 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
-
-function contrastInk(r: number, g: number, b: number): string {
-  const linear = (byte: number) => {
-    const channel = byte / 255;
-    return channel <= 0.04045
-      ? channel / 12.92
-      : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance =
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-  return luminance > 0.179 ? "#000" : "#fff";
 }

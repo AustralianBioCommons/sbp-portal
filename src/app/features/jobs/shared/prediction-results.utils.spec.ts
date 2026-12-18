@@ -2,21 +2,22 @@ import {
   MAX_PAE_SIZE,
   ResidueRef,
   ResultFileRef,
+  artifactsForStructure,
   buildChainPairMatrix,
   buildChainSegments,
   buildResidueLookup,
-  countStructureTokens,
   findChainwiseArtifact,
   findMetricArtifact,
   findMsaArtifact,
   findPaeArtifact,
   findStructureArtifact,
   parseChainPairScores,
-  parseModelScore,
+  parseModelScores,
   parseMsaCoverage,
   parsePaeMatrix,
+  parseSelectionToken,
+  publishedModelRank,
   residueIndicesToTokens,
-  tokensToResidueIndices,
 } from "./prediction-results.utils";
 
 const file = (
@@ -84,13 +85,21 @@ describe("findPaeArtifact", () => {
     expect(artifact?.label).toBe("single-prediction-189aea08_0_pae.tsv");
   });
 
-  it("falls back to another model index when model 0 is absent", () => {
+  it("uses the lowest available rank for tools that number models from 1", () => {
     const artifact = findPaeArtifact([
       file("colab-560_2_pae.tsv"),
       file("colab-560_1_pae.tsv"),
     ]);
 
-    expect(artifact?.label).toBe("colab-560_2_pae.tsv");
+    expect(artifact?.label).toBe("colab-560_1_pae.tsv");
+  });
+
+  it("does not offer a rank-two PAE alongside the top structure", () => {
+    expect(findPaeArtifact([file("sample_2_pae.tsv")])).toBeNull();
+  });
+
+  it("rejects a later rank when the known zero-based output is missing model zero", () => {
+    expect(findPaeArtifact([file("sample_1_pae.tsv")], 0)).toBeNull();
   });
 
   it("prefers an exact PAE suffix over a looser match", () => {
@@ -105,6 +114,12 @@ describe("findPaeArtifact", () => {
   it("ignores non-TSV and non-PAE files", () => {
     expect(
       findPaeArtifact([file("T1024_pae_0.csv"), file("T1024_ptm.tsv")])
+    ).toBeNull();
+  });
+
+  it("requires a PAE suffix even when the sample is named pae", () => {
+    expect(
+      findPaeArtifact([file("pae_ptm.tsv"), file("pae_boltz_msa.tsv")], 0)
     ).toBeNull();
   });
 
@@ -125,6 +140,52 @@ describe("findPaeArtifact", () => {
     ]);
 
     expect(artifact?.label).toBe("test-ubq52-real_0_pae.tsv");
+  });
+});
+
+describe("artifactsForStructure", () => {
+  it("keeps metrics for the displayed prediction when different predictors or MSAs are present", () => {
+    const model = findStructureArtifact([
+      file(
+        "sample_bz2_mmseqs.cif",
+        "pdb",
+        "run-1/top_ranked_structures/sample_bz2_mmseqs.cif"
+      ),
+    ]);
+    const pae = file("sample_bz2_mmseqs_1_pae.tsv");
+    const msa = file("sample_bz2_mmseqs_msa.tsv");
+    const scores = file("sample_bz2_mmseqs_chainwise.tsv");
+    expect(
+      artifactsForStructure(
+        [
+          file("sample_af2_mmseqs_0_pae.tsv"),
+          file("sample_bz2_byo_msa.tsv"),
+          file("sample_bz2_byo_chainwise_iptm.tsv"),
+          pae,
+          msa,
+          scores,
+        ],
+        model
+      )
+    ).toEqual([pae, msa, scores]);
+    expect(publishedModelRank(model)).toBe(1);
+  });
+
+  it("recognizes the zero-based Boltz and AlphaFold2 legacy outputs", () => {
+    for (const dir of [
+      "boltz",
+      "alphafold2/standard",
+      "alphafold2/split_msa_prediction",
+    ]) {
+      const model = findStructureArtifact([
+        file(
+          "sample.pdb",
+          "pdb",
+          `run-1/${dir}/top_ranked_structures/sample.pdb`
+        ),
+      ]);
+      expect(publishedModelRank(model)).toBe(0);
+    }
   });
 });
 
@@ -154,6 +215,23 @@ describe("findMetricArtifact", () => {
     ).toBeNull();
   });
 
+  it("distinguishes global and chainwise files for a sample ending in chainwise", () => {
+    const model = findStructureArtifact([
+      file(
+        "test_chainwise.cif",
+        "pdb",
+        "run-1/top_ranked_structures/test_chainwise.cif"
+      ),
+    ]);
+    const global = file("test_chainwise_iptm.tsv");
+    const perChain = file("test_chainwise_chainwise_iptm.tsv");
+    expect(findMetricArtifact([perChain, global], "iptm", model)).toBe(global);
+    expect(findChainwiseArtifact([global], "iptm", model)).toBeNull();
+    expect(findChainwiseArtifact([global, perChain], "iptm", model)).toBe(
+      perChain
+    );
+  });
+
   it("returns null when a monomer has no ipTM file", () => {
     expect(
       findMetricArtifact(
@@ -164,22 +242,35 @@ describe("findMetricArtifact", () => {
   });
 });
 
-describe("parseModelScore", () => {
+describe("parseModelScores", () => {
   it("reads the score for model 0", () => {
-    expect(parseModelScore("0\t0.274\r\n")).toBe(0.274);
+    expect(parseModelScores("0\t0.274\r\n").scoreForRank()).toBe(0.274);
   });
 
   it("prefers model 0 over later models", () => {
-    expect(parseModelScore("1\t0.5\n0\t0.9\n2\t0.1")).toBe(0.9);
+    expect(parseModelScores("1\t0.5\n0\t0.9\n2\t0.1").scoreForRank()).toBe(0.9);
   });
 
-  it("falls back to the first row when there is no index", () => {
-    expect(parseModelScore("0.42\n")).toBe(0.42);
+  it("takes rank one when a one-based score file is out of order", () => {
+    expect(parseModelScores("2\t0.95\n1\t0.42").scoreForRank()).toBe(0.42);
+  });
+
+  it("does not substitute another model when the selected score is absent", () => {
+    const scores = parseModelScores("0\tn/a\n1\t0.91");
+    expect(scores.topRank).toBe(0);
+    expect(scores.scoreForRank()).toBeNull();
+    expect(parseModelScores("0\t0.91").scoreForRank(1)).toBeNull();
+    expect(parseModelScores("2\t0.91").scoreForRank()).toBeNull();
+    expect(parseModelScores("0\t-1").scoreForRank()).toBeNull();
+  });
+
+  it("supports a legacy file containing one unranked score", () => {
+    expect(parseModelScores("0.42\n").scoreForRank()).toBe(0.42);
   });
 
   it("returns null for empty or non-numeric content", () => {
-    expect(parseModelScore("")).toBeNull();
-    expect(parseModelScore("n/a\n")).toBeNull();
+    expect(parseModelScores("").scoreForRank()).toBeNull();
+    expect(parseModelScores("n/a\n").scoreForRank()).toBeNull();
   });
 });
 
@@ -194,6 +285,12 @@ describe("findMsaArtifact / findChainwiseArtifact", () => {
     expect(
       findChainwiseArtifact([file("T1024_chainwise_ipsae.tsv")], "ipsae")?.label
     ).toBe("T1024_chainwise_ipsae.tsv");
+  });
+
+  it("recognizes ProteinFold's combined chainwise pTM and ipTM file", () => {
+    expect(
+      findChainwiseArtifact([file("sample_chainwise.tsv")], "iptm")?.label
+    ).toBe("sample_chainwise.tsv");
   });
 
   it("does not treat the global ipSAE file as the chainwise one", () => {
@@ -298,103 +395,6 @@ describe("artifact discovery from a display label", () => {
   });
 });
 
-describe("countStructureTokens", () => {
-  const cif = (rows: string[]) =>
-    [
-      "data_test",
-      "loop_",
-      "_atom_site.group_PDB",
-      "_atom_site.id",
-      "_atom_site.label_atom_id",
-      "_atom_site.label_comp_id",
-      "_atom_site.auth_seq_id",
-      "_atom_site.auth_asym_id",
-      "_atom_site.Cartn_x",
-      ...rows,
-    ].join("\n");
-
-  it("counts one token per polymer residue", () => {
-    const text = cif([
-      "ATOM 1 N MET 1 A 0.0",
-      "ATOM 2 CA MET 1 A 1.0",
-      "ATOM 3 C MET 1 A 2.0",
-      "ATOM 4 N GLY 2 A 3.0",
-      "ATOM 5 CA GLY 2 A 4.0",
-    ]);
-
-    expect(countStructureTokens(text, "mmcif")).toBe(2);
-  });
-
-  it("counts one token per ligand atom", () => {
-    const text = cif([
-      "ATOM 1 N MET 1 A 0.0",
-      "ATOM 2 CA MET 1 A 1.0",
-      "HETATM 3 PA NAD 1 B 2.0",
-      "HETATM 4 O1A NAD 1 B 3.0",
-      "HETATM 5 O2A NAD 1 B 4.0",
-    ]);
-
-    expect(countStructureTokens(text, "mmcif")).toBe(4);
-  });
-
-  it("counts nucleotides as residues, like any other polymer", () => {
-    const text = cif([
-      "ATOM 1 P A 1 E 0.0",
-      "ATOM 2 OP1 A 1 E 1.0",
-      "ATOM 3 P G 2 E 2.0",
-    ]);
-
-    expect(countStructureTokens(text, "mmcif")).toBe(2);
-  });
-
-  it("keeps chains with the same residue numbering apart", () => {
-    const text = cif([
-      "ATOM 1 CA MET 1 A 0.0",
-      "ATOM 2 CA MET 1 B 1.0",
-      "ATOM 3 CA GLY 2 B 2.0",
-    ]);
-
-    expect(countStructureTokens(text, "mmcif")).toBe(3);
-  });
-
-  it("counts a PDB file by its fixed columns", () => {
-    const text = [
-      "ATOM      1  N   MET A   1      0.000   0.000   0.000  1.00 50.0           N",
-      "ATOM      2  CA  MET A   1      1.000   0.000   0.000  1.00 50.0           C",
-      "ATOM      3  CA  GLY A   2      2.000   0.000   0.000  1.00 50.0           C",
-      "HETATM    4  PA  NAD B   1      3.000   0.000   0.000  1.00 50.0           P",
-      "END",
-    ].join("\n");
-
-    expect(countStructureTokens(text, "pdb")).toBe(3);
-  });
-
-  it("counts only the first model", () => {
-    const text = [
-      "MODEL        1",
-      "ATOM      1  CA  MET A   1      0.000   0.000   0.000  1.00 50.0           C",
-      "ATOM      2  CA  GLY A   2      1.000   0.000   0.000  1.00 50.0           C",
-      "ENDMDL",
-      "MODEL        2",
-      "ATOM      3  CA  MET A   1      0.000   0.000   0.000  1.00 50.0           C",
-      "ENDMDL",
-    ].join("\n");
-
-    expect(countStructureTokens(text, "pdb")).toBe(2);
-  });
-
-  it("returns null when there are no atoms to count", () => {
-    expect(
-      countStructureTokens("data_test\n_entry.id test\n", "mmcif")
-    ).toBeNull();
-    expect(countStructureTokens("", "pdb")).toBeNull();
-  });
-
-  it("returns null for an mmCIF with no atom_site header", () => {
-    expect(countStructureTokens("ATOM 1 N MET 1 A 0.0\n", "mmcif")).toBeNull();
-  });
-});
-
 describe("parseChainPairScores", () => {
   const text = "\t0\r\nA:B\t0.3912\r\nA:C\t0.1000\r\nA:D\t0.9000\r\n";
 
@@ -408,6 +408,19 @@ describe("parseChainPairScores", () => {
 
   it("returns an empty list for a monomer with no pairs", () => {
     expect(parseChainPairScores("\t0\r\n")).toEqual([]);
+  });
+
+  it("mirrors unordered interfaces without overwriting a reported direction", () => {
+    const unordered =
+      "\t0\nA:A\t0.9\nA:B\t0.8\nA:C\t0.7\nC:A\t0.6\nA:D\t0.5\nD:A\tn/a";
+    expect(parseChainPairScores(unordered, true)).toEqual([
+      { pair: "A:A", value: 0.9 },
+      { pair: "A:B", value: 0.8 },
+      { pair: "B:A", value: 0.8 },
+      { pair: "A:C", value: 0.7 },
+      { pair: "C:A", value: 0.6 },
+      { pair: "A:D", value: 0.5 },
+    ]);
   });
 
   it("keeps a reported zero and skips blank or absent scores for the top model", () => {
@@ -431,6 +444,15 @@ describe("parseChainPairScores", () => {
     expect(parseChainPairScores(shuffled)).toEqual([
       { pair: "A:B", value: 0.1 },
     ]);
+  });
+
+  it("uses only the chain scores for the displayed model", () => {
+    const scores = "\t1\t0\nA:B\t0.8\t0.3\nB:A\t-1\t0.2";
+    expect(parseChainPairScores(scores, false, 1)).toEqual([
+      { pair: "A:B", value: 0.8 },
+    ]);
+    expect(parseChainPairScores("\t2\nA:B\t0.90", false, 1)).toEqual([]);
+    expect(parseChainPairScores("A:B\t0.9\t0.2")).toEqual([]);
   });
 
   it("falls back to the first value column without a usable header", () => {
@@ -544,8 +566,7 @@ describe("parseMsaCoverage", () => {
   it("marks where each sequence aligns", () => {
     const coverage = parseMsaCoverage(text);
 
-    // Row 0 is the query (identity 1) and stays first; the other two both have
-    // identity 1 over their aligned span, so file order is preserved.
+    // The query stays first; both partial rows match half of the full width.
     expect(Array.from(coverage.covered)).toEqual([
       1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1,
     ]);
@@ -557,6 +578,23 @@ describe("parseMsaCoverage", () => {
 
     expect(Array.from(coverage.identity)).toEqual([1, 1, 0.5]);
     expect(coverage.sequences).toBe(3);
+  });
+
+  it("computes identity on the collapsed alignment and expands verified chain copies", () => {
+    const coverage = parseMsaCoverage(
+      "#spans\t2,1,2\t0,1,0\n0\t1\t2\n0\t21\t2\n21\t21\t2"
+    );
+    expect(coverage.query).toBe("ACDAC");
+    expect(coverage.totalSequences).toBe(3);
+    expect(Array.from(coverage.perPosition)).toEqual([2, 1, 3, 2, 1]);
+    expect(coverage.identity[1]).toBeCloseTo(2 / 3);
+    expect(Array.from(coverage.covered.slice(5, 10))).toEqual([1, 0, 1, 1, 0]);
+  });
+
+  it("rejects spans that do not account for all source columns", () => {
+    expect(() => parseMsaCoverage("#spans\t2,2\t0,0\n0\t1\t2")).toThrowError(
+      /chain spans/
+    );
   });
 
   it("handles CRLF and a missing trailing newline", () => {
@@ -572,6 +610,27 @@ describe("parseMsaCoverage", () => {
 });
 
 describe("parsePaeMatrix", () => {
+  it("rejects negative values because aligned errors are distances", () => {
+    expect(() => parsePaeMatrix("0\t-1\n3\t0")).toThrowError(/negative/);
+  });
+
+  it("reads the quoted token chain order written by ProteinFold", () => {
+    const matrix = parsePaeMatrix(
+      '# token_chains\t"[[""B"", 1], [""A"", 1]]"\n0\t2\n3\t0'
+    );
+    expect(matrix.chainSegments).toEqual([
+      { chain: "B", start: 0, end: 0 },
+      { chain: "A", start: 1, end: 1 },
+    ]);
+    expect(Array.from(matrix.values)).toEqual([0, 2, 3, 0]);
+  });
+
+  it("rejects an incorrect PAE token count in the header", () => {
+    expect(() =>
+      parsePaeMatrix('# token_chains\t[["A", 1]]\n0\t1\n2\t0')
+    ).toThrowError(/chain metadata/);
+  });
+
   it("parses a tab separated square matrix", () => {
     const matrix = parsePaeMatrix("0\t1.5\n2.5\t0\n");
 
@@ -726,9 +785,6 @@ describe("residue index helpers", () => {
     ];
 
     expect(buildResidueLookup(withLigand).get("B1")).toEqual([1, 2, 3]);
-    expect(
-      tokensToResidueIndices("B1", buildResidueLookup(withLigand))
-    ).toEqual([1, 2, 3]);
   });
 
   it("collapses a ligand's atom tokens back to one residue token", () => {
@@ -761,23 +817,23 @@ describe("residue index helpers", () => {
     expect(residueIndicesToTokens([0, 99], residues)).toEqual(["A1"]);
   });
 
-  it("expands range tokens back to indices", () => {
+  it("keeps digit-bearing and punctuated author chain IDs distinct through the viewer", () => {
+    const residues = [
+      { chain: "A", seq: 12 },
+      { chain: "A1", seq: 2 },
+      { chain: "A1", seq: 3 },
+      { chain: "2", seq: -1 },
+      { chain: "B,C", seq: 1 },
+    ];
     const lookup = buildResidueLookup(residues);
-
-    expect(tokensToResidueIndices("A1-A3,B11", lookup)).toEqual([0, 1, 2, 4]);
-  });
-
-  it("ignores unknown tokens", () => {
-    const lookup = buildResidueLookup(residues);
-
-    expect(tokensToResidueIndices("A1,Z9,", lookup)).toEqual([0]);
-  });
-
-  it("round-trips a selection", () => {
-    const lookup = buildResidueLookup(residues);
-    const indices = [1, 2, 3];
-    const tokens = residueIndicesToTokens(indices, residues).join(",");
-
-    expect(tokensToResidueIndices(tokens, lookup)).toEqual(indices);
+    expect(lookup.get("A12")).toEqual([0]);
+    expect(lookup.get("A1:2")).toEqual([1]);
+    const tokens = residueIndicesToTokens([1, 2, 3, 4], residues);
+    expect(tokens.map(parseSelectionToken)).toEqual([
+      { chain: "A1", resStart: 2, resEnd: 3 },
+      { chain: "2", resStart: -1, resEnd: -1 },
+      { chain: "B,C", resStart: 1, resEnd: 1 },
+    ]);
+    expect(parseSelectionToken("%:1")).toBeNull();
   });
 });

@@ -39,6 +39,178 @@ describe("MsaCoverageComponent", () => {
     );
   });
 
+  it("clears a disjoint selection from its rightmost band and returns focus to the plot", async () => {
+    const host: HTMLElement = fixture.nativeElement;
+    const handle = () =>
+      host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear selection"]'
+      );
+    fixture.componentRef.setInput("highlightedIndices", [0, 2]);
+    await waitForDraw(host.querySelector("canvas")!);
+    expect(handle()).toBeNull();
+
+    fixture.componentRef.setInput("proteinPositions", [[0], [1], [2], [3]]);
+    fixture.componentRef.setInput("columnResidues", [
+      { chain: "A", seq: 1, code: "D" },
+      { chain: "A", seq: 2, code: "C" },
+      { chain: "A", seq: 3, code: "E" },
+      { chain: "A", seq: 4, code: "F" },
+    ]);
+    fixture.detectChanges();
+    expect(handle()).toBeNull();
+
+    fixture.componentRef.setInput("columnResidues", [
+      { chain: "A", seq: 1, code: "C" },
+      { chain: "A", seq: 2, code: "D" },
+      { chain: "A", seq: 3, code: "E" },
+      { chain: "A", seq: 4, code: "F" },
+    ]);
+    fixture.detectChanges();
+    const plot = host.querySelector<HTMLElement>('[role="slider"]')!;
+    const bounds = plot.getBoundingClientRect();
+    const button = handle()!;
+    const corner = button.getBoundingClientRect();
+    expect(corner.left + corner.width / 2).toBeCloseTo(
+      bounds.left + bounds.width * 0.75,
+      0
+    );
+    expect(corner.top).toBeCloseTo(bounds.top + 1, 0);
+
+    const select = jasmine.createSpy("selectionChange");
+    component.selectionChange.subscribe((indices) => {
+      select(indices);
+      fixture.componentRef.setInput("highlightedIndices", indices);
+    });
+    button.focus();
+    button.click();
+    fixture.detectChanges();
+    expect(select).toHaveBeenCalledOnceWith([]);
+    expect(handle()).toBeNull();
+    expect(document.activeElement).toBe(plot);
+  });
+
+  it("tracks the cell under the pointer even when the tooltip overlaps it", () => {
+    const msa = parseMsaCoverage("1 2 5 4\n1 9 21 4\n1 2 5 2");
+    fixture.componentRef.setInput("coverage", msa);
+    fixture.componentRef.setInput("proteinPositions", [[0], [1], [4], [5]]);
+    fixture.componentRef.setInput("columnResidues", [
+      { chain: "A", seq: 1, code: "C" },
+      { chain: "A", seq: 2, code: "D" },
+      { chain: "C", seq: 8, code: "G", name: "GLY" },
+      { chain: "C", seq: 9, code: "F" },
+    ]);
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    const plot = host.querySelector<HTMLElement>('[role="slider"]')!;
+    const tip = () => host.querySelector<HTMLElement>('[role="tooltip"]');
+    const lines = () =>
+      Array.from(tip()!.children, (line) => line.textContent?.trim());
+    spyOn(plot, "getBoundingClientRect").and.returnValue(
+      new DOMRect(40, 10, 400, 300)
+    );
+    const select = jasmine.createSpy("selectionChange");
+    component.selectionChange.subscribe(select);
+
+    const move = (clientY: number, target: Element = plot) => {
+      target.dispatchEvent(
+        new PointerEvent("pointermove", {
+          bubbles: true,
+          clientX: 290,
+          clientY,
+        })
+      );
+      fixture.detectChanges();
+    };
+    move(250);
+    expect(lines()).toEqual(["C:8 GLY — 50% identity", "Gap"]);
+    const firstY = tip()!.style.getPropertyValue("--pointer-y");
+    move(235);
+    expect(tip()!.style.getPropertyValue("--pointer-y")).not.toBe(firstY);
+    const hoveredY = tip()!.style.getPropertyValue("--pointer-y");
+    move(150, tip()!.firstElementChild!);
+    expect(lines()).toEqual([
+      "C:8 GLY — 75% identity",
+      "Value 0.75 · coverage 2/3",
+    ]);
+    expect(tip()!.style.getPropertyValue("--pointer-y")).toBe(hoveredY);
+    plot.dispatchEvent(new PointerEvent("pointerleave"));
+    fixture.detectChanges();
+    expect(tip()).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("inspects unmapped positions by keyboard using the full alignment depth", () => {
+    // Two displayed rows from a deeper alignment.
+    fixture.componentRef.setInput("coverage", {
+      ...coverage,
+      sequences: 2,
+      totalSequences: 3000,
+      covered: coverage.covered.slice(0, 8),
+      identity: coverage.identity.slice(0, 2),
+      perPosition: Uint32Array.of(2400, 2400, 2000, 2000),
+    });
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const plot = host.querySelector<HTMLElement>('[role="application"]')!;
+    const key = (key: string) => {
+      plot.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      fixture.detectChanges();
+    };
+    const select = jasmine.createSpy("selectionChange");
+    component.selectionChange.subscribe(select);
+    plot.focus();
+    key("End");
+    const tip = host.querySelector('[role="tooltip"]')!;
+    expect(tip.textContent).toContain("Pos 4 — 100% identity");
+    expect(tip.textContent).toContain("Value 1.00 · coverage 2000/3000");
+    key("PageDown");
+    expect(tip.lastElementChild?.textContent?.trim()).toBe("Gap");
+    key("Enter");
+    key("Escape");
+    expect(host.querySelector('[role="tooltip"]')).toBeNull();
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("uses the alignment's identity value in the tooltip", () => {
+    const query = Array<string>(224).fill("1");
+    const match = [...query.slice(0, 113), ...Array<string>(111).fill("2")];
+    fixture.componentRef.setInput(
+      "coverage",
+      parseMsaCoverage([query, match].map((row) => row.join("\t")).join("\n"))
+    );
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const plot = host.querySelector<HTMLElement>('[role="application"]')!;
+    plot.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    fixture.detectChanges();
+    const tip = plot.querySelector('[role="tooltip"]')!;
+    expect(tip.textContent).toContain("50% identity");
+    expect(tip.textContent).toContain("Value 0.50");
+  });
+
+  it("keeps the tooltip inside a narrow plot at either edge", async () => {
+    const host: HTMLElement = fixture.nativeElement;
+    host.style.width = "260px";
+    await waitForDraw(host.querySelector("canvas")!);
+    const plot = host.querySelector<HTMLElement>('[role="application"]')!;
+    const bounds = plot.getBoundingClientRect();
+    for (const [clientX, clientY] of [
+      [bounds.left + 1, bounds.top + 1],
+      [bounds.right - 1, bounds.bottom - 1],
+    ]) {
+      plot.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
+      fixture.detectChanges();
+      const tip = plot
+        .querySelector('[role="tooltip"]')!
+        .getBoundingClientRect();
+      expect(tip.left).toBeGreaterThanOrEqual(bounds.left);
+      expect(tip.right).toBeLessThanOrEqual(bounds.right);
+      expect(tip.top).toBeGreaterThanOrEqual(bounds.top);
+      expect(tip.bottom).toBeLessThanOrEqual(bounds.bottom);
+    }
+  });
+
   const measuredColumn = (canvas: HTMLCanvasElement): HTMLElement => {
     const column = canvas.closest(".overflow-hidden");
     expect(column).not.toBeNull();

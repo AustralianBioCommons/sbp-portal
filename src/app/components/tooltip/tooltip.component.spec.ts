@@ -121,6 +121,11 @@ describe("TooltipComponent with a projected trigger", () => {
     expect(button.getAttribute("aria-describedby")).toBe(
       (tooltip.componentInstance as TooltipComponent).tooltipId
     );
+    const description = document.getElementById(
+      button.getAttribute("aria-describedby")!
+    );
+    expect(description?.hidden).toBeTrue();
+    expect(description?.textContent).toBe("Custom");
   });
 
   it("describes a focusable trigger that is not a button", async () => {

@@ -1,4 +1,15 @@
 import { TestBed } from "@angular/core/testing";
+import type { Viewer } from "molstar/lib/apps/viewer/app";
+import { Subject } from "rxjs";
+import { parsePDB } from "molstar/lib/mol-io/reader/pdb/parser";
+import { trajectoryFromPDB } from "molstar/lib/mol-model-formats/structure/pdb";
+import { Structure, StructureElement } from "molstar/lib/mol-model/structure";
+import {
+  ButtonsType,
+  ModifiersKeys,
+} from "molstar/lib/mol-util/input/input-observer";
+import type { InteractivityManager } from "molstar/lib/mol-plugin-state/manager/interactivity";
+import type { ResidueRef } from "../../../jobs/shared/prediction-results.utils";
 import { Vec3 } from "molstar/lib/mol-math/linear-algebra";
 import { Color } from "molstar/lib/mol-util/color";
 import type { PluginUIContext } from "molstar/lib/mol-plugin-ui/context";
@@ -10,21 +21,98 @@ import {
 } from "./molstar-viewer.component";
 
 interface Token {
+  protein: boolean;
+  name: string;
   polymer: boolean;
   atoms: string[];
 }
 
 type MolstarViewerStatics = {
-  toOrderedTokens: (
-    chains: Map<string, Map<number, Token>>
-  ) => Array<{ chain: string; seq: number; atom?: string }>;
+  toOrderedTokens: (chains: Map<string, Map<number, Token>>) => ResidueRef[];
 };
 
 const statics = () => MolstarViewerComponent as unknown as MolstarViewerStatics;
 
 /** A polymer chain: one entry per residue, no atoms. */
-const polymer = (...seqs: number[]) =>
-  new Map(seqs.map((seq) => [seq, { polymer: true, atoms: [] }]));
+const polymer = (...seqs: number[]): Map<number, Token> =>
+  new Map(
+    seqs.map((seq) => [
+      seq,
+      { polymer: true, protein: true, name: "VAL", atoms: [] },
+    ])
+  );
+
+describe("MolstarViewerComponent report picking", () => {
+  it("indexes protein, DNA and ligands, skips water, and picks by author residue", async () => {
+    const pdb = [
+      "ATOM      1  CA  ALA A   8      11.000  12.000  13.000  1.00 80.00           C",
+      "ATOM      2  P    DA B   1      15.000  12.000  13.000  1.00 80.00           P",
+      "HETATM    3 ZN    ZN C   1      18.000  12.000  13.000  1.00 80.00          ZN",
+      "HETATM    4  O   HOH D   1      19.000  12.000  13.000  1.00 80.00           O",
+      "END",
+    ].join("\n");
+    const parsed = await parsePDB(pdb).run();
+    if (parsed.isError) throw new Error(parsed.message);
+    const model = (await trajectoryFromPDB(parsed.result).run()).representative;
+    const structure = Structure.ofModel(model);
+    const fixture = TestBed.createComponent(MolstarViewerComponent);
+    fixture.componentRef.setInput("isolateSelection", true);
+    fixture.componentRef.setInput("enablePicking", false);
+    const residues = jasmine.createSpy("residueIndexDetected");
+    const pick = jasmine.createSpy("residuePicked");
+    fixture.componentInstance.residueIndexDetected.subscribe(residues);
+    fixture.componentInstance.residuePicked.subscribe(pick);
+    fixture.detectChanges();
+
+    const clicks = new Subject<InteractivityManager.ClickEvent>();
+    const internals = fixture.componentInstance as unknown as {
+      viewer: Viewer;
+      hookSelection(): void;
+      emitStructureInfo(): void;
+    };
+    internals.viewer = {
+      dispose: () => undefined,
+      plugin: {
+        clear: () => Promise.resolve(),
+        behaviors: { interaction: { click: clicks } },
+        managers: {
+          structure: {
+            hierarchy: {
+              current: { structures: [{ cell: { obj: { data: structure } } }] },
+            },
+          },
+        },
+      },
+    } as unknown as Viewer;
+    fixture.componentInstance.status.set("loaded");
+    internals.hookSelection();
+    internals.emitStructureInfo();
+
+    expect(residues).toHaveBeenCalledOnceWith([
+      { chain: "A", seq: 8, code: "A", name: "ALA", protein: true },
+      { chain: "B", seq: 1, code: "A", name: "DA", protein: false },
+      {
+        chain: "C",
+        seq: 1,
+        code: "ZN",
+        name: "ZN",
+        protein: false,
+        atom: "ZN",
+      },
+    ]);
+    clicks.next({
+      current: {
+        loci: StructureElement.Loci.firstElement(
+          StructureElement.Loci.all(structure)
+        ),
+      },
+      button: ButtonsType.Flag.Primary,
+      buttons: ButtonsType.create(ButtonsType.Flag.Primary),
+      modifiers: ModifiersKeys.create({ shift: true }),
+    });
+    expect(pick).toHaveBeenCalledOnceWith({ token: "A8", shift: true });
+  });
+});
 
 describe("MolstarViewerComponent structure loading", () => {
   it("names the project link when Mol* replaces it in the viewport", async () => {
@@ -179,18 +267,18 @@ describe("MolstarViewerComponent coloring", () => {
 });
 
 describe("MolstarViewerComponent.toOrderedTokens", () => {
-  it("orders chains alphabetically then residues ascending", () => {
+  it("preserves structure chain order and sorts each chain by residue number", () => {
     const chains = new Map([
       ["B", polymer(11, 10)],
       ["A", polymer(2, 1, 3)],
     ]);
 
     expect(statics().toOrderedTokens(chains)).toEqual([
-      { chain: "A", seq: 1 },
-      { chain: "A", seq: 2 },
-      { chain: "A", seq: 3 },
-      { chain: "B", seq: 10 },
-      { chain: "B", seq: 11 },
+      { chain: "B", seq: 10, code: "V", name: "VAL", protein: true },
+      { chain: "B", seq: 11, code: "V", name: "VAL", protein: true },
+      { chain: "A", seq: 1, code: "V", name: "VAL", protein: true },
+      { chain: "A", seq: 2, code: "V", name: "VAL", protein: true },
+      { chain: "A", seq: 3, code: "V", name: "VAL", protein: true },
     ]);
   });
 
@@ -198,30 +286,77 @@ describe("MolstarViewerComponent.toOrderedTokens", () => {
     expect(
       statics().toOrderedTokens(new Map([["A", polymer(5, 9, 7)]]))
     ).toEqual([
-      { chain: "A", seq: 5 },
-      { chain: "A", seq: 7 },
-      { chain: "A", seq: 9 },
+      { chain: "A", seq: 5, code: "V", name: "VAL", protein: true },
+      { chain: "A", seq: 7, code: "V", name: "VAL", protein: true },
+      { chain: "A", seq: 9, code: "V", name: "VAL", protein: true },
     ]);
   });
 
   it("expands a ligand into one token per atom, in file order", () => {
     const chains = new Map([
       ["A", polymer(1)],
-      ["B", new Map([[1, { polymer: false, atoms: ["PA", "O1A", "O2A"] }]])],
+      [
+        "B",
+        new Map([
+          [
+            1,
+            {
+              polymer: false,
+              name: "HEM",
+              protein: false,
+              atoms: ["PA", "O1A", "O2A"],
+            },
+          ],
+        ]),
+      ],
     ]);
 
     expect(statics().toOrderedTokens(chains)).toEqual([
-      { chain: "A", seq: 1 },
-      { chain: "B", seq: 1, atom: "PA" },
-      { chain: "B", seq: 1, atom: "O1A" },
-      { chain: "B", seq: 1, atom: "O2A" },
+      { chain: "A", seq: 1, code: "V", name: "VAL", protein: true },
+      {
+        chain: "B",
+        seq: 1,
+        code: "HEM",
+        name: "HEM",
+        protein: false,
+        atom: "PA",
+      },
+      {
+        chain: "B",
+        seq: 1,
+        code: "HEM",
+        name: "HEM",
+        protein: false,
+        atom: "O1A",
+      },
+      {
+        chain: "B",
+        seq: 1,
+        code: "HEM",
+        name: "HEM",
+        protein: false,
+        atom: "O2A",
+      },
     ]);
   });
 
-  it("keeps ligand chains in their alphabetical place between polymers", () => {
+  it("keeps ligand chains in their structure order between polymers", () => {
     const chains = new Map([
       ["E", polymer(1)],
-      ["C", new Map([[1, { polymer: false, atoms: ["C7", "C8"] }]])],
+      [
+        "C",
+        new Map([
+          [
+            1,
+            {
+              polymer: false,
+              name: "HEM",
+              protein: false,
+              atoms: ["C7", "C8"],
+            },
+          ],
+        ]),
+      ],
       ["A", polymer(1)],
     ]);
 
@@ -229,7 +364,7 @@ describe("MolstarViewerComponent.toOrderedTokens", () => {
       statics()
         .toOrderedTokens(chains)
         .map((token) => token.chain)
-    ).toEqual(["A", "C", "C", "E"]);
+    ).toEqual(["E", "C", "C", "A"]);
   });
 
   it("returns an empty list for an empty map", () => {
@@ -429,6 +564,11 @@ describe("MolstarViewerComponent.parseResidueToken", () => {
       chain: "A",
       resStart: 12,
       resEnd: 14,
+    });
+    expect(MolstarViewerComponent.parseResidueToken("A-2-A0")).toEqual({
+      chain: "A",
+      resStart: -2,
+      resEnd: 0,
     });
   });
 

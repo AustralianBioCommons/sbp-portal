@@ -36,5 +36,7 @@
         class="absolute top-0 -left-(--tooltip-shift) h-2 w-2 -translate-x-1/2 -translate-y-1 rotate-45 bg-gray-900"
       ></div>
     </div>
+  } @else {
+    <span [id]="tooltipId" hidden>{{ message() }}</span>
   }
 </div>

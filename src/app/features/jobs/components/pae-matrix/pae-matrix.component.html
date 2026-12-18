@@ -24,9 +24,8 @@
       <p
         class="rounded border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800"
       >
-        The structure accounts for {{ residues().length }} positions but the
-        matrix covers {{ size() }}, so labels may be offset and
-        cross-highlighting is turned off.
+        The {{ size() }} PAE positions could not be mapped to the structure.
+        Cross-highlighting is unavailable.
       </p>
     }
 
@@ -110,8 +109,9 @@
             [attr.aria-describedby]="instructionsId"
             (pointerdown)="onPointerDown($event)"
             (pointermove)="onPointerMove($event)"
-            (pointerup)="onPointerUp()"
-            (pointercancel)="onPointerCancel()"
+            (pointerup)="onPointerUp($event)"
+            (pointercancel)="onPointerCancel($event)"
+            (lostpointercapture)="onPointerCancel($event)"
             (pointerleave)="onPointerLeave($event)"
             (keydown)="onKeyDown($event)"
             (focus)="onFocus()"
@@ -139,13 +139,18 @@
                   <div class="text-xs text-gray-600">{{ score.chains }}</div>
                   <div class="text-xs text-gray-600 tabular-nums">
                     PAE {{ tooltipValue()!.toFixed(2) }} Å
+                    @if (activeTooltip(); as cell) {
+                      (aligned {{ residueLabel(cell.row) }}, scored
+                      {{ residueLabel(cell.col) }})
+                    }
                   </div>
                 } @else if (activeTooltip(); as cell) {
                   <div class="text-sm font-semibold text-gray-900 tabular-nums">
                     {{ tooltipValue()!.toFixed(2) }} Å
                   </div>
                   <div class="text-xs text-gray-600">
-                    {{ residueLabel(cell.row) }} ↔ {{ residueLabel(cell.col) }}
+                    Aligned {{ residueLabel(cell.row) }}, scored
+                    {{ residueLabel(cell.col) }}
                   </div>
                 }
               </div>
@@ -171,10 +176,11 @@
       @if (scoreMode()) {
         Click a box to select its chains, or drag to select whole boxes.
       } @else {
-        Drag to select a block of residue pairs.
+        Click a cell to select its residue pair, or drag to select a block.
       }
-      Use the arrow keys to move the cursor, Enter to select, Shift with arrows
-      to extend, and Escape to clear.
+      Hold Shift while clicking or dragging to add or remove residues. Use the
+      arrow keys to move the cursor, Enter to select, Shift with arrows to
+      extend, and Escape to clear.
     </p>
     <p class="sr-only" aria-live="polite">{{ announcement() }}</p>
   </div>

@@ -10,7 +10,7 @@ import {
   ChangeDetectionStrategy,
 } from "@angular/core";
 import type { WritableSignal } from "@angular/core";
-import { EMPTY, Subscription, catchError } from "rxjs";
+import { EMPTY, Subscription, catchError, of } from "rxjs";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import {
   heroArrowPath,
@@ -19,6 +19,8 @@ import {
 } from "@ng-icons/heroicons/outline";
 import { MolstarViewerComponent } from "../../../workflows/components/molstar-viewer/molstar-viewer.component";
 import type { StructureSource } from "../../../workflows/components/molstar-viewer/structure-viewer.model";
+import { chainBands } from "../../shared/plot-colors.utils";
+import { ResidueRangeDirective } from "../../shared/residue-range.directive";
 import { ChainMatrixComponent } from "../chain-matrix/chain-matrix.component";
 import { PlddtLegendComponent } from "../plddt-legend/plddt-legend.component";
 import { MsaCoverageComponent } from "../msa-coverage/msa-coverage.component";
@@ -39,24 +41,31 @@ import {
   ResidueRef,
   ResultFileRef,
   StructureArtifact,
+  artifactsForStructure,
   buildChainPairMatrix,
+  buildResidueLookup,
+  expandColabfoldMsaCopies,
+  updateResidueSelection,
   findChainwiseArtifact,
   findMetricArtifact,
   findMsaArtifact,
   findPaeArtifact,
   findStructureArtifact,
+  paeArtifactRank,
   parseChainPairScores,
-  parseModelScore,
+  parseModelScores,
   parseMsaCoverage,
   parsePaeMatrix,
+  publishedModelRank,
   residueIndicesToTokens,
+  selectedResidueRanges,
 } from "../../shared/prediction-results.utils";
 import {
   SCORE_DECIMALS,
   formatDecimals,
 } from "../../shared/job-results-report.utils";
 
-/** The predicted structure beside its PAE matrix, sharing one residue selection. */
+/** A shared residue selection across the single-prediction report. */
 @Component({
   selector: "app-single-prediction-report",
   imports: [
@@ -64,6 +73,7 @@ import {
     PaeMatrixComponent,
     MsaCoverageComponent,
     ChainMatrixComponent,
+    ResidueRangeDirective,
     PlddtLegendComponent,
     LoadingComponent,
     TooltipComponent,
@@ -79,6 +89,7 @@ import {
 })
 export class SinglePredictionReportComponent {
   private readonly msaPlot = viewChild<MsaCoverageComponent>("msaPlot");
+  private readonly paePlot = viewChild(PaeMatrixComponent);
   private readonly viewerLoadFailure = viewChild("viewerLoadFailure");
   protected readonly structureViewer =
     viewChild<MolstarViewerComponent>("viewer");
@@ -106,47 +117,58 @@ export class SinglePredictionReportComponent {
   );
   readonly chainColors = signal<ReadonlyMap<string, string>>(new Map());
   readonly selectedIndices = signal<number[]>([]);
-  readonly selectionReadout = computed(() => {
-    const indices = this.selectedIndices();
-    if (!indices.length) return "";
-
+  private readonly residueLookup = computed(() =>
+    buildResidueLookup(this.residueIndex())
+  );
+  readonly sequenceVisible = signal(true);
+  readonly sequencePositions = computed(() => [
+    ...this.residueLookup().values(),
+  ]);
+  readonly sequenceChains = computed(() => {
     const residues = this.residueIndex();
+    const positions = this.sequencePositions().map(
+      ([index]) => residues[index]
+    );
+    return chainBands(positions, this.chainColors()).map((band) => ({
+      ...band,
+      residues: positions.slice(band.start, band.end + 1),
+    }));
+  });
+  readonly proteinPositions = computed(() =>
+    this.sequencePositions().filter(
+      ([index]) => this.residueIndex()[index].protein
+    )
+  );
+  readonly msaResidues = computed(() => {
+    const residues = this.residueIndex();
+    return this.proteinPositions().map(([index]) => residues[index]);
+  });
+  readonly msaChains = computed(() =>
+    chainBands(this.msaResidues(), this.chainColors())
+  );
+  readonly sequencePositionAt = (event: PointerEvent): number | null => {
+    const host = event.currentTarget as HTMLElement;
+    const option = host.ownerDocument
+      .elementFromPoint(event.clientX, event.clientY)
+      ?.closest<HTMLElement>("[data-position]");
+    return option && host.contains(option)
+      ? Number(option.dataset["position"])
+      : null;
+  };
+  readonly selectionReadout = computed(() => {
+    const ranges = selectedResidueRanges(
+      this.selectedIndices(),
+      this.residueIndex()
+    );
+    if (!ranges.length) return "";
     const label = ({ chain, seq }: ResidueRef) => `${chain}:${seq}`;
-    const selected = new Set<string>();
-    for (const index of indices) {
-      const residue = residues[index];
-      if (residue) selected.add(label(residue));
-    }
-    if (!selected.size) return "";
-
-    const ranges: { first: string; last: string }[] = [];
-    let range: (typeof ranges)[number] | undefined;
-    let previous: ResidueRef | undefined;
-    // A ligand's atom tokens all represent the same selected residue.
-    for (const residue of residues) {
-      const name = label(residue);
-      if (!selected.has(name)) {
-        range = undefined;
-        continue;
-      }
-
-      if (
-        !range ||
-        (previous?.chain === residue.chain && residue.seq > previous.seq + 1)
-      ) {
-        range = { first: name, last: name };
-        ranges.push(range);
-      } else {
-        range.last = name;
-      }
-      previous = residue;
-    }
-
     const summary = ranges
-      .map(({ first, last }) => (first === last ? first : `${first}–${last}`))
+      .map(({ first, last }) =>
+        first === last ? label(first) : `${label(first)}–${label(last)}`
+      )
       .join(", ");
-    const unit = selected.size === 1 ? "residue" : "residues";
-    return `${summary} (${selected.size} ${unit})`;
+    const count = ranges.reduce((sum, range) => sum + range.count, 0);
+    return `${summary} (${count} ${count === 1 ? "residue" : "residues"})`;
   });
 
   /** Fresh object each request so an identical selection still re-applies. */
@@ -155,32 +177,107 @@ export class SinglePredictionReportComponent {
   readonly structureArtifact = computed(() =>
     findStructureArtifact(this.files())
   );
-  readonly paeArtifact = computed(() => findPaeArtifact(this.files()));
+  private readonly modelArtifacts = computed(() =>
+    artifactsForStructure(this.files(), this.structureArtifact())
+  );
+  private readonly publishedRank = computed(() =>
+    publishedModelRank(this.structureArtifact())
+  );
+  private readonly candidatePae = computed(() =>
+    findPaeArtifact(this.modelArtifacts(), this.publishedRank())
+  );
+  private readonly candidatePaeRank = computed(() =>
+    paeArtifactRank(this.candidatePae())
+  );
+  private readonly modelRank = computed(
+    () =>
+      this.publishedRank() ??
+      (this.checkColabfoldRank() ? undefined : this.candidatePaeRank()) ??
+      this.ptmScores()?.topRank
+  );
+  // The legacy ColabFold exporters start at either 0 or 1. Rank 1 can also
+  // be the second model of a partial zero-based export.
+  private readonly checkColabfoldRank = computed(
+    () =>
+      this.candidatePaeRank() === 1 &&
+      /\/colabfold\/top_ranked_structures\//i.test(
+        this.structureArtifact()?.key ?? ""
+      )
+  );
+  private readonly checkingModelRank = computed(
+    () =>
+      this.modelRank() === undefined &&
+      !!this.ptmArtifact() &&
+      this.ptmScores() === null
+  );
+  private readonly canReadModelScores = computed(
+    () =>
+      !this.checkingModelRank() &&
+      (!this.checkColabfoldRank() || this.modelRank() !== undefined)
+  );
+  readonly paeArtifact = computed(() =>
+    this.checkColabfoldRank() && this.modelRank() !== 1
+      ? null
+      : this.candidatePae()
+  );
   readonly paeLoading = computed(
-    () => !!this.paeArtifact() && !this.paeMatrix() && !this.paeError()
+    () =>
+      (this.checkColabfoldRank() && this.checkingModelRank()) ||
+      (!!this.paeArtifact() && !this.paeMatrix() && !this.paeError())
   );
   readonly ptmArtifact = computed(() =>
-    findMetricArtifact(this.files(), "ptm")
+    findMetricArtifact(this.modelArtifacts(), "ptm", this.structureArtifact())
   );
   readonly iptmArtifact = computed(() =>
-    findMetricArtifact(this.files(), "iptm")
+    findMetricArtifact(this.modelArtifacts(), "iptm", this.structureArtifact())
   );
 
-  readonly msaArtifact = computed(() => findMsaArtifact(this.files()));
+  readonly msaArtifact = computed(() => findMsaArtifact(this.modelArtifacts()));
   readonly ipsaeArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "ipsae")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "ipsae",
+      this.structureArtifact()
+    )
   );
   readonly chainIptmArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "iptm")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "iptm",
+      this.structureArtifact()
+    )
   );
   readonly chainPtmArtifact = computed(() =>
-    findChainwiseArtifact(this.files(), "ptm")
+    findChainwiseArtifact(
+      this.modelArtifacts(),
+      "ptm",
+      this.structureArtifact()
+    )
   );
 
-  private readonly ptm = signal<number | null>(null);
+  private readonly ptmFile = signal<{ key: string; text: string } | null>(null);
+  private readonly ptmScores = computed(() => {
+    const file = this.ptmFile();
+    return file && file.key === this.ptmArtifact()?.key
+      ? parseModelScores(file.text)
+      : null;
+  });
+  private readonly ptm = computed(() =>
+    this.canReadModelScores()
+      ? (this.ptmScores()?.scoreForRank(this.modelRank()) ?? null)
+      : null
+  );
   private readonly iptm = signal<number | null>(null);
 
-  readonly msaCoverage = signal<MsaCoverage | null>(null);
+  private readonly loadedMsa = signal<MsaCoverage | null>(null);
+  readonly msaCoverage = computed(() => {
+    const coverage = this.loadedMsa();
+    const key = this.msaArtifact()?.key ?? "";
+    return coverage &&
+      /\/colabfold\/[^/]+\/[^/]+_colabfold_msa\.tsv$/i.test(key)
+      ? expandColabfoldMsaCopies(coverage, this.msaResidues())
+      : coverage;
+  });
   readonly msaError = signal<string | null>(null);
 
   readonly ipsaeScores = signal<ChainPairScore[]>([]);
@@ -243,10 +340,12 @@ export class SinglePredictionReportComponent {
     "- Use the button above to reset the view",
     "",
     "To make a selection:",
-    "- Drag a block on the PAE matrix to select those residues",
+    "- Click a residue in the structure or sequence to select it",
+    "- Click or drag on the PAE or MSA plot to select residues",
+    "- Hold Shift to add residues or remove an already selected range",
     "- Click a block in ipTM or ipSAE to select its chains",
     "- The rest of the structure is greyed out while a block is selected",
-    "- Clear the selection with the (×) button in the corner of the block",
+    "- Use Clear selection to restore the whole structure",
   ].join("\n");
 
   /** Hands the page over to the packaged report. A missing score does not count. */
@@ -289,7 +388,11 @@ export class SinglePredictionReportComponent {
     effect((onCleanup) => {
       const artifact = this.paeArtifact();
       this.paeMatrix.set(null);
-      this.paeError.set(null);
+      this.paeError.set(
+        !artifact && this.checkColabfoldRank() && !this.checkingModelRank()
+          ? "The available PAE matrix could not be matched to the displayed model."
+          : null
+      );
       if (artifact) {
         const request = this.loadPae(this.runId(), artifact.key);
         onCleanup(() => request.unsubscribe());
@@ -298,9 +401,13 @@ export class SinglePredictionReportComponent {
 
     effect((onCleanup) => {
       const artifact = this.ptmArtifact();
-      this.ptm.set(null);
+      this.ptmFile.set(null);
       if (artifact) {
-        const request = this.loadScore(this.runId(), artifact.key, "ptm");
+        const request = this.readScore(
+          this.runId(),
+          artifact.key,
+          "ptm"
+        ).subscribe((text) => this.ptmFile.set({ key: artifact.key, text }));
         onCleanup(() => request.unsubscribe());
       }
     });
@@ -308,15 +415,22 @@ export class SinglePredictionReportComponent {
     effect((onCleanup) => {
       const artifact = this.iptmArtifact();
       this.iptm.set(null);
-      if (artifact) {
-        const request = this.loadScore(this.runId(), artifact.key, "iptm");
+      if (artifact && this.canReadModelScores()) {
+        const rank = this.modelRank();
+        const request = this.readScore(
+          this.runId(),
+          artifact.key,
+          "iptm"
+        ).subscribe((text) =>
+          this.iptm.set(parseModelScores(text).scoreForRank(rank))
+        );
         onCleanup(() => request.unsubscribe());
       }
     });
 
     effect((onCleanup) => {
       const artifact = this.msaArtifact();
-      this.msaCoverage.set(null);
+      this.loadedMsa.set(null);
       this.msaError.set(null);
       if (artifact && this.msaPlot()) {
         const request = this.loadMsa(this.runId(), artifact.key);
@@ -324,49 +438,40 @@ export class SinglePredictionReportComponent {
       }
     });
 
-    effect((onCleanup) => {
-      const artifact = this.ipsaeArtifact();
-      this.ipsaeScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.ipsaeScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
-
-    effect((onCleanup) => {
-      const artifact = this.chainIptmArtifact();
-      this.chainIptmScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.chainIptmScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
-
-    effect((onCleanup) => {
-      const artifact = this.chainPtmArtifact();
-      this.chainPtmScores.set([]);
-      if (artifact) {
-        const request = this.loadChainPairScores(
-          this.runId(),
-          artifact.key,
-          this.chainPtmScores
-        );
-        onCleanup(() => request.unsubscribe());
-      }
-    });
+    for (const [getArtifact, scores] of [
+      [this.ipsaeArtifact, this.ipsaeScores],
+      [this.chainIptmArtifact, this.chainIptmScores],
+      [this.chainPtmArtifact, this.chainPtmScores],
+    ] as const) {
+      effect((onCleanup) => {
+        const artifact = getArtifact();
+        scores.set([]);
+        if (artifact && this.canReadModelScores()) {
+          const request = this.loadChainPairScores(
+            this.runId(),
+            artifact.key,
+            scores,
+            this.modelRank()
+          );
+          onCleanup(() => request.unsubscribe());
+        }
+      });
+    }
   }
 
   // ── Selection wiring ──────────────────────────────────────────────────────
 
-  onMatrixSelectionChange(indices: number[]): void {
+  onResiduePicked({ token, shift }: { token: string; shift: boolean }): void {
+    if (!token && !shift) this.selectResidues([]);
+    const indices = this.residueLookup().get(token);
+    if (indices) {
+      this.selectResidues(
+        updateResidueSelection(this.selectedIndices(), indices, shift)
+      );
+    }
+  }
+
+  selectResidues(indices: number[]): void {
     this.selectedIndices.set(indices);
     this.viewerSelectionRequest.set({
       tokens: residueIndicesToTokens(indices, this.residueIndex()).join(","),
@@ -395,7 +500,8 @@ export class SinglePredictionReportComponent {
     if (!matrix) return true;
     const residueCount = this.residueIndex().length;
     if (!residueCount) return false;
-    if (matrix.size !== residueCount) return true;
+    if (matrix.size !== residueCount || this.paePlot()?.countMismatch())
+      return true;
 
     const chains = this.indexedChains();
     return scores.some(({ pair }) => {
@@ -444,7 +550,7 @@ export class SinglePredictionReportComponent {
       )
       .subscribe((content) => {
         try {
-          this.msaCoverage.set(parseMsaCoverage(content));
+          this.loadedMsa.set(parseMsaCoverage(content));
         } catch (err) {
           this.msaError.set(
             err instanceof Error ? err.message : "Could not read the alignment."
@@ -457,7 +563,8 @@ export class SinglePredictionReportComponent {
   private loadChainPairScores(
     runId: string,
     key: string,
-    target: WritableSignal<ChainPairScore[]>
+    target: WritableSignal<ChainPairScore[]>,
+    rank: number | undefined
   ): Subscription {
     return this.resultsService
       .getResultFileText(runId, key)
@@ -468,29 +575,28 @@ export class SinglePredictionReportComponent {
         })
       )
       .subscribe((content) => {
-        target.set(parseChainPairScores(content));
+        // Legacy derived scores store the maximum per pair. Native Boltz ipTM
+        // and flat ipSAE export each orientation separately.
+        const unorderedPairs =
+          /_chainwise\.tsv$/i.test(key) ||
+          /\/(?:boltz|colabfold|alphafold2\/(?:standard|split_msa_prediction))\/[^/]+\/[^/]+_chainwise_ipsae\.tsv$/i.test(
+            key
+          ) ||
+          /\/(?:colabfold|alphafold2\/(?:standard|split_msa_prediction))\/[^/]+\/[^/]+_chainwise_iptm\.tsv$/i.test(
+            key
+          );
+        target.set(parseChainPairScores(content, unorderedPairs, rank));
       });
   }
 
   /** Scores are supplementary: a failure omits the value rather than erroring. */
-  private loadScore(
-    runId: string,
-    key: string,
-    metric: PredictionMetric
-  ): Subscription {
-    const target = metric === "ptm" ? this.ptm : this.iptm;
-
-    return this.resultsService
-      .getResultFileText(runId, key)
-      .pipe(
-        catchError((err) => {
-          console.warn(`Could not load the ${metric} score:`, err);
-          return EMPTY;
-        })
-      )
-      .subscribe((content) => {
-        target.set(parseModelScore(content));
-      });
+  private readScore(runId: string, key: string, metric: PredictionMetric) {
+    return this.resultsService.getResultFileText(runId, key).pipe(
+      catchError((err) => {
+        console.warn(`Could not load the ${metric} score:`, err);
+        return of("");
+      })
+    );
   }
 
   private loadPae(runId: string, key: string): Subscription {
