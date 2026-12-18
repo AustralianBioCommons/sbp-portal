@@ -16,6 +16,7 @@ import {
 } from "@angular/core";
 import { NgIconComponent, provideIcons } from "@ng-icons/core";
 import { heroExclamationCircle, heroXMark } from "@ng-icons/heroicons/outline";
+import { Color } from "molstar/lib/mol-util/color/color";
 import {
   contrastInk,
   hexToRgb,
@@ -178,7 +179,12 @@ export class PaeMatrixComponent implements OnDestroy {
     const matrix = this.matrix();
     const residues = this.residues();
     if (!matrix || !matrix.size || residues.length !== matrix.size) return null;
-    if (!matrix.chainSegments) return residues.map((_, index) => index);
+    if (!matrix.chainSegments) {
+      // Preserve the report's legacy alphabetical chain order for headerless PAE.
+      return residues
+        .map((_, index) => index)
+        .sort((a, b) => residues[a].chain.localeCompare(residues[b].chain));
+    }
 
     const byChain = new Map<string, number[]>();
     residues.forEach(({ chain }, index) => {
@@ -285,7 +291,6 @@ export class PaeMatrixComponent implements OnDestroy {
   readonly highlightSet = computed(
     () => {
       const selection = new Set(this.highlightedIndices());
-      if (!this.matrix()?.chainSegments) return selection;
       const tokens = new Set<number>();
       this.tokenOrder()?.forEach((index, token) => {
         if (selection.has(index)) tokens.add(token);
@@ -295,15 +300,7 @@ export class PaeMatrixComponent implements OnDestroy {
     { equal: sameSet }
   );
 
-  readonly highlightBands = computed(() =>
-    this.interactive()
-      ? selectionBands(
-          [...this.highlightSet()].filter(
-            (index) => index >= 0 && index < this.size()
-          )
-        )
-      : []
-  );
+  readonly highlightBands = computed(() => selectionBands(this.highlightSet()));
 
   // Other views share residue indices. Only PAE knows the original two-dimensional boxes.
   private readonly localBoxes = linkedSignal<
@@ -1117,7 +1114,7 @@ export class PaeMatrixComponent implements OnDestroy {
         if (value === undefined) continue;
         const text = value.toFixed(4);
         if (height < 16 || ctx.measureText(text).width + 8 > width) continue;
-        ctx.fillStyle = contrastInk(r, g, b);
+        ctx.fillStyle = contrastInk(Color.fromRgb(r, g, b));
         ctx.fillText(text, x + width / 2, y + height / 2);
       }
     }
@@ -1171,7 +1168,7 @@ export class PaeMatrixComponent implements OnDestroy {
 
       if (ctx.measureText(chain).width + 4 > width) continue;
       const center = offset + width / 2;
-      ctx.fillStyle = contrastInk(...hexToRgb(color));
+      ctx.fillStyle = contrastInk(Color.fromHexStyle(color));
       ctx.fillText(chain, left + center, top - CHAIN_BAND / 2);
       ctx.save();
       ctx.translate(left - CHAIN_BAND / 2, top + center);

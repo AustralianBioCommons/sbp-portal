@@ -1,3 +1,4 @@
+import { Color } from "molstar/lib/mol-util/color/color";
 import {
   buildChainSegments,
   type ChainSegment,
@@ -7,6 +8,8 @@ import {
 export const SELECTION_INK = "#eb6834";
 export const SELECTION_LINE = 1.5;
 export const SELECTION_OPACITY = 0.22;
+const BLACK = Color(0x000000);
+const WHITE = Color(0xffffff);
 
 export interface ChainBand extends ChainSegment {
   color: string;
@@ -19,23 +22,16 @@ export function chainBands(
 ): ChainBand[] {
   return buildChainSegments(residues).map((segment) => {
     const color = colors.get(segment.chain) ?? "#e5e7eb";
-    return { ...segment, color, ink: contrastInk(...hexToRgb(color)) };
+    return { ...segment, color, ink: contrastInk(Color.fromHexStyle(color)) };
   });
 }
 
 export function hexToRgb(hex: string): [number, number, number] {
-  const value = parseInt(hex.slice(1), 16);
-  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  return Color.toRgb(Color.fromHexStyle(hex));
 }
 
-export function contrastInk(r: number, g: number, b: number): string {
-  const linear = (byte: number) => {
-    const channel = byte / 255;
-    return channel <= 0.04045
-      ? channel / 12.92
-      : ((channel + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance =
-    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-  return luminance > 0.179 ? "#000" : "#fff";
+export function contrastInk(color: Color): string {
+  return Color.contrast(color, BLACK) > Color.contrast(color, WHITE)
+    ? "#000"
+    : "#fff";
 }

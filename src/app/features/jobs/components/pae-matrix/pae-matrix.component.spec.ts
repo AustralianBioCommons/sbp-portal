@@ -118,8 +118,24 @@ describe("PaeMatrixComponent", () => {
     expect(component.interactive()).toBeFalse();
   });
 
-  it("labels rows with the residue token", () => {
+  it("maps headerless PAE in legacy alphabetical order with the structure in file order", () => {
+    fixture.componentRef.setInput("residues", [
+      ...residues.slice(2),
+      ...residues.slice(0, 2),
+    ]);
+    fixture.componentRef.setInput("highlightedIndices", [0]);
+    fixture.detectChanges();
+
+    expect(component.residueLabel(0)).toBe("A1");
     expect(component.residueLabel(2)).toBe("B5");
+    expect(component.selectionBoxes()).toEqual([
+      { rowStart: 2, rowEnd: 2, colStart: 2, colEnd: 2 },
+    ]);
+
+    const emit = spyOn(component.selectionChange, "emit");
+    component.cursor.set({ row: 0, col: 1 });
+    component.onKeyDown(new KeyboardEvent("keydown", { key: "Enter" }));
+    expect(emit).toHaveBeenCalledOnceWith([2, 3]);
   });
 
   it("labels ligand rows by residue and matrix token without assigning an atom name", () => {

@@ -19,7 +19,12 @@ interface RangeDrag {
   shift: boolean;
 }
 
-/** One-dimensional selection shared by the alignment columns and the sequence. */
+/**
+ * Handles pointer and keyboard range selection in the single-prediction
+ * sequence panel and MSA plot. It maps displayed positions to structure token
+ * indices and emits the updated selection through `selectionChange` so the
+ * report can synchronize highlights across views.
+ */
 @Directive({
   selector: "[appResidueRange]",
   exportAs: "residueRange",
